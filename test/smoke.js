@@ -54,6 +54,7 @@ function client(name, withPeer = true) {
     let guard = 0;
     while (!L.has(/data-a="again"/) && guard++ < 400) {
       if (L.has(/data-a="go"/)) L.click('go');
+      else if (L.has(/data-a="confirm"/) && !L.has(/class="charts"/) && Math.random() < .3) { L.click('f', { v: 'chart' }); if (!L.has(/class="charts"/)) throw Error('no chart grid'); L.click('f', { v: 'all' }); L.trade(); }
       else if (L.has(/data-a="confirm"/)) L.trade();
       else if (L.has(/data-a="next"/)) L.click('next');
       else throw Error('local stuck');

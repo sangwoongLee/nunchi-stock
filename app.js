@@ -42,6 +42,7 @@ function beginLocalRound() {
   G.orders = st.players.map((p, i) => p.ai ? aiOrders(st, i, Math.random, 5 + (i % 4) * 2) : null);
   G.cur = humans()[0]; G.draft = zero(); G.filter = 'all';
   G.scr = humans().length > 1 ? 'cover' : 'trade';
+  countdown(`${st.round}라운드 시작`);
 }
 function confirmLocal() {
   G.orders[G.cur] = G.draft.slice();
@@ -112,7 +113,7 @@ function hostRound() {
   const st = G.st;
   G.orders = G.room.seats.map((s, i) => s.kind === 'ai' ? aiOrders(st, i, Math.random, 5 + (i % 4) * 2) : null);
   G.room.phase = 'round'; G.cur = 0; G.draft = zero(); G.filter = 'all';
-  broadcast(); G.scr = scrFor();
+  broadcast(); G.scr = scrFor(); countdown(`${st.round}라운드 시작`);
 }
 function checkAll(force) {
   const done = G.orders.every(o => o);
@@ -165,7 +166,7 @@ function guestMsg(m) {
   if (m.t !== 'state') return;
   const prev = G.st?.round;
   G.view = m; G.st = m.st; G.cur = m.me; G.lost = false;
-  if (G.st && G.st.round !== prev) { G.draft = zero(); G.filter = 'all'; }
+  if (G.st && G.st.round !== prev) { G.draft = zero(); G.filter = 'all'; if (m.phase === 'round' && prev !== undefined) countdown(`${G.st.round}라운드 시작`); }
   G.scr = scrFor(); render(true);
 }
 function guestSend(o) { try { net.conn?.send(o); } catch (e) {} }
@@ -216,6 +217,37 @@ function extra(j) {
   return '';
 }
 const holdersOf = j => G.st.players.filter(p => p.hold[j] > 0).length;
+
+// ---------- 차트 ----------
+const histOf = j => [STOCKS[j].px, ...G.st.log.map(l => l.after[j])];
+function spark(h, height) {
+  const lo = Math.min(...h), hi = Math.max(...h), span = hi - lo || 1, n = h.length;
+  const y = v => 3 + (1 - (v - lo) / span) * 26, x = k => n < 2 ? (k ? 100 : 0) : k / (n - 1) * 100;
+  const pts = (n < 2 ? [h[0], h[0]] : h).map((v, k) => `${x(k).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const c = h[n - 1] > h[0] ? 'var(--up)' : h[n - 1] < h[0] ? 'var(--dn)' : 'var(--mut)';
+  const last = n < 2 ? '' : `<circle cx="100" cy="${y(h[n - 1]).toFixed(1)}" r="2.2" fill="${c}" vector-effect="non-scaling-stroke"/>`;
+  return `<svg class="spark" viewBox="0 0 100 32" preserveAspectRatio="none" style="height:${height}px" aria-hidden="true"><line x1="0" x2="100" y1="${y(h[0]).toFixed(1)}" y2="${y(h[0]).toFixed(1)}" stroke="var(--line)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/><polyline fill="none" stroke="${c}" stroke-width="2.2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="${pts}"/>${last}</svg>`;
+}
+function chartGrid() {
+  return `<div class="charts">${STOCKS.map((t, j) => { const h = histOf(j), ch = (h[h.length - 1] / h[0] - 1) * 100;
+    return `<div class="chartbox"><div class="row"><b class="small">${t.name}</b><span class="sp"></span><b>${h[h.length - 1]}</b></div>${spark(h, 54)}<div class="row small mut"><span>${t.tag}</span><span class="sp"></span><span class="${cls(ch)}">처음부터 ${pf(ch)}</span></div></div>`; }).join('')}</div>
+  <p class="small mut">점선은 시작 가격이에요. 라운드마다 한 칸씩 이어져요.</p>`;
+}
+
+// ---------- 라운드 시작 카운트다운 ----------
+function countdown(label) {
+  if (typeof document.createElement !== 'function') return;
+  document.getElementById('cd')?.remove();
+  const o = document.createElement('div'); o.id = 'cd'; o.className = 'cd'; o.setAttribute('role', 'status');
+  document.body.appendChild(o);
+  const steps = ['3', '2', '1', label]; let k = 0;
+  const show = () => {
+    if (k >= steps.length) { o.remove(); return; }
+    o.innerHTML = `<span class="${k === 3 ? 'go' : ''}">${esc(steps[k])}</span>`;
+    k++; setTimeout(show, k === 4 ? 700 : 780);
+  };
+  show();
+}
 
 // ---------- 화면 ----------
 const seg = (a, v, cur, label, extraAttr = '') => `<button data-a="${a}" data-v="${v}" aria-pressed="${cur}" ${extraAttr}>${label}</button>`;
@@ -294,8 +326,8 @@ function vTrade() {
   <div class="wrap">${lostBar()}
     <p class="small" style="margin:12px 0 0">${standings(st)}</p>${subLine()}
     ${howto()}
-    <div class="filters" role="group" aria-label="종목 거르기">${[['all', '전체'], ['tech', '테크'], ['energy', '에너지'], ['food', '식품'], ['ent', '엔터'], ['mine', '내 보유·주문']].map(([a, l]) => `<button data-a="f" data-v="${a}" aria-pressed="${f === a}">${l}</button>`).join('')}</div>
-    ${list.map(([t, j]) => card(t, j, p, n)).join('') || '<p class="mut">해당하는 종목이 없어요.</p>'}
+    <div class="filters" role="group" aria-label="종목 거르기">${[['all', '전체'], ['tech', '테크'], ['energy', '에너지'], ['food', '식품'], ['ent', '엔터'], ['mine', '내 보유·주문'], ['chart', '차트']].map(([a, l]) => `<button data-a="f" data-v="${a}" aria-pressed="${f === a}">${l}</button>`).join('')}</div>
+    ${f === 'chart' ? chartGrid() : list.map(([t, j]) => card(t, j, p, n)).join('') || '<p class="mut">해당하는 종목이 없어요.</p>'}
   </div>
   <div class="foot"><div class="wrap row"><span class="small">${k ? `주문 ${k}건` : '주문 없이 넘어가도 돼요'}</span><span class="sp"></span>${k ? '<button data-a="clear">비우기</button>' : ''}<button class="btn" data-a="confirm">주문 확정</button></div></div>`;
 }
@@ -304,6 +336,7 @@ function card(t, j, p, n) {
   const canBuy = preview() >= P;
   return `<article class="card">
     <div class="row"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><h3>${t.name}</h3><span class="sp"></span><span class="px">${P}</span>${lp === null ? '' : `<b class="${cls(lp)} small">${pf(lp)}</b>`}</div>
+    ${st.log.length ? spark(histOf(j), 30) : ''}
     <p class="rule"><b>${t.tag}</b>${ruleText(t, n)}</p>
     <p class="meta" style="margin:0 0 8px">지금 가진 사람 ${holdersOf(j)}명${ex ? ' · ' + ex : ''}</p>
     <div class="row"><span class="small">보유 <b>${p.hold[j]}</b>주${p.hold[j] ? ` (${won(p.hold[j] * P)})` : ''}</span><span class="sp"></span>
@@ -332,6 +365,7 @@ function vReveal() {
   <section><h2 style="font-size:24px">순위</h2>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(names[i])}${online() && i === G.cur ? ' (나)' : ''} <span class="small ${cls(now[i] - prev[i])}">${now[i] >= prev[i] ? '+' : ''}${Math.round(now[i] - prev[i]).toLocaleString('ko-KR')}</span></span><b>${won(now[i])}</b><span class="b"><i style="width:${now[i] / top * 100}%"></i></span></div>`).join('')}
   ${L.divs.length ? `<p class="small">배당: ${L.divs.map(d => `${esc(names[d.i])} ${won(d.a)} (${STOCKS[d.j].name})`).join(', ')}</p>` : ''}</section>
   <section>${nextBtn}</section>
+  <section><h2 style="font-size:24px">종목 차트</h2>${chartGrid()}</section>
   <section><h2 style="font-size:24px">종목별 등락과 이유</h2>
   ${order.map(j => { const x = L.pct[j], who = L.done.map((o, i) => o[j] ? `<span class="tag ${o[j] > 0 ? 'up' : 'dn'}">${esc(names[i])} ${o[j] > 0 ? '+' : ''}${o[j]}주</span>` : '').join('');
     return `<div class="res"><span><b>${STOCKS[j].name}</b> <span class="small mut">${STOCKS[j].tag}</span></span><b class="${cls(x)}">${pf(x)}</b>
@@ -350,7 +384,8 @@ function vEnd() {
     : `<p class="mut" style="flex:1">방장이 다시 시작하면 대기실로 돌아가요.</p><button data-a="leave">${armed ? '정말 나갈까요?' : '나가기'}</button>`;
   return `<div class="hero"><div class="wrap"><p class="disp" style="font-size:22px">최종 결과</p><h1 class="podium">${esc(st.players[rk[0]].name)} 우승</h1><p>${won(now[rk[0]])} · 수익률 ${pf((now[rk[0]] / st.cash0 - 1) * 100)}</p></div></div>
   <div class="wrap"><section>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(st.players[i].name)}<br><span class="small mut">${best(i)}</span></span><span style="text-align:end"><b>${won(now[i])}</b><br><span class="small ${cls(now[i] - st.cash0)}">${pf((now[i] / st.cash0 - 1) * 100)}</span></span><span style="grid-column:2/-1">${spark(i)}</span></div>`).join('')}</section>
-  <section class="row">${btns}</section></div>`;
+  <section class="row">${btns}</section>
+  <section><h2 style="font-size:24px">종목 차트</h2>${chartGrid()}</section></div>`;
 }
 
 function render(keep) {

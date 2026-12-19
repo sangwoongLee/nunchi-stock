@@ -88,6 +88,14 @@ details ol{padding-left:20px;margin:8px 0 0}
 .podium{font-size:clamp(36px,10vw,56px)}
 .err{color:var(--up);font-weight:700;min-height:1.5em}
 .seg{flex-wrap:wrap}
+.charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:12px 0 6px}
+.chartbox{background:var(--card);border-radius:12px;padding:8px 10px}
+.spark{display:block;width:100%;margin:4px 0}
+.cd{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:rgba(20,20,20,.85);color:#fff;text-align:center;padding:20px}
+.cd span{font-family:"Black Han Sans",sans-serif;font-size:min(42vw,220px);line-height:1;animation:pop .78s ease-out both}
+.cd .go{font-size:min(13vw,64px);color:var(--sign)}
+@keyframes pop{0%{transform:scale(1.7);opacity:0}35%{opacity:1}100%{transform:scale(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){.cd span{animation:none}}
 </style>
 </head>
 <body>
