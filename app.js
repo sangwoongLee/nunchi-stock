@@ -514,7 +514,7 @@ function boot(d) {
   G.lost = false; G.live = false;
   // 예전 버전의 Claude 컴퓨터는 일반 컴퓨터로 바꿈
   const fix = p => { if (p && p.ai === 'claude') { p.ai = 'bot'; p.style = p.style || 'balance'; } };
-  G.setup.slots.forEach(fix); G.st?.players?.forEach(fix);
+  G.setup.slots.forEach((p, i) => { fix(p); if (p.ai && /^Claude/.test(p.name)) p.name = BOT[i % BOT.length]; }); G.st?.players?.forEach(fix);
   G.room?.seats?.forEach(x => { if (x.kind === 'claude') { x.kind = 'ai'; x.style = 'balance'; } });
   // 한 폰 게임 도중이면 컴퓨터 주문을 다시 채움
   if (G.mode !== 'online' && G.st && G.orders && ['cover', 'trade', 'think'].includes(G.scr)) { kickAi(); if (G.scr === 'think') finishLocal(); }
