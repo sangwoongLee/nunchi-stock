@@ -210,7 +210,7 @@ function newGame(players, rounds, cash, seed, rules, hide) {
   const R = rng(seed ^ 0x5bd1e995), N = rules.length;
   const revOrder = rules.map((_, j) => j); for (let i = N - 1; i > 0; i--) { const k = Math.floor(R.next() * (i + 1)); [revOrder[i], revOrder[k]] = [revOrder[k], revOrder[i]]; }
   return {
-    players: players.map(p => ({ name: p.name, ai: p.ai || false, cash, hold: Array(N).fill(0) })),
+    players: players.map(p => ({ name: p.name, ai: p.ai || false, style: p.style || null, cash, hold: Array(N).fill(0) })),
     rules, rounds, cash0: cash, round: 1, seed: seed >>> 0, rs: seed >>> 0,
     hide: !!hide, revOrder, revK: Math.ceil(N / Math.max(1, Math.floor(rounds * 0.6))),
     prices: rules.map(s => s.px), last: Array(N).fill(0), lastBuyers: Array(N).fill(0), mem: rules.map(() => ({})),
@@ -254,13 +254,13 @@ function simulate(st, orders, rand, guess) {
 
 function worth(st, i, prices) { const p = st.players[i]; return p.cash + p.hold.reduce((s, h, j) => s + h * (prices || st.prices)[j], 0); }
 
-function resolve(st, orders) {
+function resolve(st, orders, notes) {
   const R = rng(st.rs); const res = simulate(st, orders, R.next); st.rs = R.s;
   const before = st.prices.slice();
   st.players.forEach((p, i) => { p.cash = res.cash[i]; p.hold = res.hold[i]; });
   st.prices = res.np; st.last = res.pct; st.lastBuyers = res.buyers; st.mem = res.mem;
   st.hist.push(st.players.map((p, i) => worth(st, i)));
-  st.log.push({ round: st.round, before, after: res.np, pct: res.pct, why: res.why, done: res.done, divs: res.divs, buyers: res.buyers, sellers: res.sellers });
+  st.log.push({ round: st.round, before, after: res.np, pct: res.pct, why: res.why, done: res.done, divs: res.divs, buyers: res.buyers, sellers: res.sellers, notes: notes ? st.players.map((_, i) => String(notes[i] || '').slice(0, 140)) : [] });
   st.round++;
   return res;
 }
@@ -301,31 +301,91 @@ function randomOrder(st, i, r) {
   for (let t = 0; t < k; t++) { const j = Math.floor(r() * N); const q = Math.floor(c * (0.3 + r() * 0.4) / st.prices[j]); o[j] += q; c -= q * st.prices[j]; }
   return o;
 }
-// 각 종목의 기대 등락률 (컴퓨터 시점). Claude 컴퓨터에게 참고로 줄 때도 씀
-function estimates(st, i, r, K0) {
-  const N = st.rules.length, K = K0 || 24, E = Array(N).fill(0), me = st.players[i], guess = makeGuess(st);
+// 상대가 이번 라운드에 무엇을 살지 예측: 지난 라운드에 산 종목을 또 사거나, 많이 오른 종목을 따라 사는 경우가 많다
+function predictOrder(st, x, r, w) {
+  const L = st.log[st.log.length - 1];
+  if (!L || r() >= w) return randomOrder(st, x, r);
+  const p = st.players[x], N = st.rules.length, o = Array(N).fill(0);
+  let picks = [];
+  if (r() < 0.5) picks = L.done[x].map((q, j) => q > 0 ? j : -1).filter(j => j >= 0);
+  if (!picks.length) picks = L.pct.map((v, j) => [v, j]).sort((a, b) => b[0] - a[0]).slice(0, 4).filter(() => r() < 0.5).map(a => a[1]);
+  if (!picks.length) return randomOrder(st, x, r);
+  let c = p.cash;
+  for (const j of picks) { const q = Math.floor(c * (0.35 + r() * 0.4) / picks.length / st.prices[j]); o[j] += q; c -= q * st.prices[j]; }
+  return o;
+}
+// 각 종목의 기대 등락률과 그 흔들림 (컴퓨터 시점). 가려진 규칙은 makeGuess의 추측으로 계산
+function estimates(st, i, r, K0, opp) {
+  const N = st.rules.length, K = K0 || 24, E = Array(N).fill(0), V = Array(N).fill(0), me = st.players[i], guess = makeGuess(st);
   for (let k = 0; k < K; k++) {
-    const base = st.players.map((_, x) => x === i ? null : randomOrder(st, x, r));
+    const base = st.players.map((_, x) => x === i ? null : predictOrder(st, x, r, opp ?? 0.5));
     const seed = Math.floor(r() * 4294967296);
     for (let j = 0; j < N; j++) {
       const o = Array(N).fill(0); o[j] = Math.max(1, Math.floor(me.cash * 0.5 / st.prices[j]));
       base[i] = o; const R = rng(seed); const s = simulate(st, base, R.next, guess);
       const dv = s.divs.find(d => d.i === i && d.j === j);
-      E[j] += s.pct[j] + (dv ? dv.a / Math.max(1, o[j] + me.hold[j]) / s.np[j] * 100 : 0);
+      const v = s.pct[j] + (dv ? dv.a / Math.max(1, o[j] + me.hold[j]) / s.np[j] * 100 : 0);
+      E[j] += v; V[j] += v * v;
     }
   }
-  return E.map(x => x / K);
-}
-function aiOrders(st, i, r, mood) {
-  mood = mood ?? 8; const me = st.players[i], N = st.rules.length;
-  const est = estimates(st, i, r).map(x => x + (r() * 2 - 1) * mood);
-  const o = Array(N).fill(0);
-  for (let j = 0; j < N; j++) if (me.hold[j] > 0 && est[j] < 0) o[j] = -me.hold[j];
-  const cash = me.cash + o.reduce((s, q, j) => s - q * st.prices[j], 0);
-  const picks = est.map((e, j) => [e, j]).filter(x => x[0] > 3).sort((a, b) => b[0] - a[0]).slice(0, 3);
-  const tot = picks.reduce((s, x) => s + x[0], 0);
-  for (const [e, j] of picks) o[j] += Math.floor(cash * 0.92 * e / tot / st.prices[j]);
-  return o;
+  const mean = E.map(x => x / K);
+  return { mean, sd: V.map((x, j) => Math.sqrt(Math.max(0, x / K - mean[j] ** 2))) };
 }
 
-if (typeof module !== 'undefined') module.exports = { TPL, CLASSIC, SECTORS, genRules, ruleText, tagOf, isCalm, hintOf, revealCount, revealedSet, allRevealRound, newGame, simulate, resolve, worth, aiOrders, estimates, randomOrder, rng, K };
+// ---------- 컴퓨터 성향 ----------
+// picks: 몇 종목에 나눠 살지, cash: 쓸 현금 비율, th: 살 만하다고 볼 최소 기대(%), sell: 이보다 낮으면 팜
+// risk: 흔들림을 얼마나 싫어하는지, hid: 가려진 규칙 종목을 얼마나 피하는지, mom/rev: 지난 등락을 따라갈지 거스를지
+// opp: 상대 행동을 예측하는 정도, k: 모의 계산 횟수
+const STYLES = {
+  balance: { name: '균형형', desc: '기대가 큰 종목 두세 개에 나눠 담아요.', picks: 3, cash: 0.95, th: 3, sell: 0, risk: 0.15, hid: 0, mom: 0, rev: 0, opp: 0.5, k: 24 },
+  aggro: { name: '공격형', desc: '제일 좋아 보이는 한 종목에 거의 다 걸어요.', picks: 1, cash: 1, th: 3, sell: -2, risk: 0, hid: 0, mom: 0, rev: 0, opp: 0.2, k: 16, mood: 16 },
+  safe: { name: '안정형', desc: '규칙이 공개된 종목 위주로 현금을 남겨 둬요. 크게 잃지 않는 대신 크게 벌기도 어려워요.', picks: 3, cash: 0.8, th: 3, sell: 1, risk: 0.2, hid: 1, mom: 0, rev: 0, opp: 0.5, k: 24 },
+  sly: { name: '눈치형', desc: '상대가 무엇을 살지 예측해서 계산해요.', picks: 2, cash: 0.95, th: 3, sell: 0, risk: 0.1, hid: 0, mom: 0, rev: 0, opp: 0.85, k: 36 },
+  contra: { name: '역발상형', desc: '많이 오른 종목은 팔고, 떨어진 종목을 주워요.', picks: 2, cash: 0.95, th: 2, sell: 0, risk: 0.1, hid: 0, mom: 0, rev: 0.07, opp: 0.5, k: 24 },
+  trend: { name: '추세형', desc: '요즘 오르는 종목에 올라타요.', picks: 2, cash: 0.95, th: 2, sell: 0, risk: 0.1, hid: 0, mom: 0.07, rev: 0, opp: 0.5, k: 24 },
+};
+const STYLE_KEYS = Object.keys(STYLES);
+// 받침에 따라 을/를, 이/가
+const josa = (w, a, b) => { const c = String(w).charCodeAt(String(w).length - 1); return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 ? a : b; };
+
+function aiPlan(st, i, r, mood, style) {
+  const S = STYLES[style] || STYLES.balance; mood = S.mood ?? mood ?? 6;
+  const me = st.players[i], N = st.rules.length, kn = revealedSet(st), L = st.log[st.log.length - 1];
+  const { mean, sd } = estimates(st, i, r, S.k, S.opp);
+  const est = mean.map((e, j) => {
+    let v = e + (r() * 2 - 1) * mood - S.risk * sd[j];
+    if (!kn[j]) v -= S.hid;
+    if (L) v += Math.max(-40, Math.min(40, L.pct[j])) * (S.mom - S.rev);
+    return v;
+  });
+  const o = Array(N).fill(0), sold = [];
+  for (let j = 0; j < N; j++) if (me.hold[j] > 0 && est[j] < S.sell) { o[j] = -me.hold[j]; sold.push(j); }
+  const cash = (me.cash + o.reduce((s, q, j) => s - q * st.prices[j], 0)) * S.cash;
+  const picks = est.map((e, j) => [e, j]).filter(x => x[0] > S.th).sort((a, b) => b[0] - a[0]).slice(0, S.picks);
+  const wt = e => e ** 1.5, tot = picks.reduce((s, x) => s + wt(x[0]), 0);
+  for (const [e, j] of picks) o[j] += Math.floor(cash * 0.97 * wt(e) / tot / st.prices[j]);
+  return { o, note: aiNote(st, i, S, o, picks.map(x => x[1]).filter(j => o[j] > 0), sold, kn, L) };
+}
+function aiNote(st, i, S, o, bought, sold, kn, L) {
+  const nm = j => st.rules[j].name, eul = j => nm(j) + josa(nm(j), '을', '를');
+  if (!bought.length) return sold.length ? `${eul(sold[0])} 정리하고 이번엔 현금을 지켰어요.` : '이번엔 살 만한 게 없어서 지켜봤어요.';
+  const j = bought[0], up = L ? L.pct[j] : 0;
+  const more = bought.length > 1 ? ` 외 ${bought.length - 1}종목` : '', also = bought.length > 1 ? `, 다른 ${bought.length - 1}종목도 함께` : '';
+  const hidden = !kn[j] ? '규칙은 모르지만 흐름을 보고 ' : '';
+  const k = Object.keys(STYLES).find(x => STYLES[x] === S);
+  if (k === 'aggro') return `${hidden}${eul(j)} 크게 샀어요${more ? ', 나머지도 조금' : ''}.`;
+  if (k === 'safe') return `${hidden}${nm(j)}${more}에 조금씩 나눠 담고 현금을 남겼어요.`;
+  if (k === 'contra' && up < -3) return `떨어진 ${eul(j)} 주웠어요${also}.`;
+  if (k === 'trend' && up > 3) return `오르는 ${nm(j)}에 올라탔어요${also}.`;
+  if (k === 'sly') return `남들이 무엇을 살지 읽고 ${hidden}${eul(j)} 골랐어요${also}.`;
+  return `${hidden}${nm(j)}${more}${josa(more || nm(j), '을', '를')} 샀어요.`;
+}
+function aiOrders(st, i, r, mood, style) { return aiPlan(st, i, r, mood, style).o; }
+// 아직 정하지 않은 컴퓨터에게 겹치지 않게 성향을 나눠 줌
+function assignStyles(list, r) {
+  const used = new Set(list.filter(s => STYLES[s]));
+  const pool = STYLE_KEYS.filter(k => !used.has(k)).sort(() => r() - 0.5);
+  return list.map(s => STYLES[s] ? s : (pool.length ? pool.pop() : STYLE_KEYS[Math.floor(r() * STYLE_KEYS.length)]));
+}
+
+if (typeof module !== 'undefined') module.exports = { STYLES, STYLE_KEYS, aiPlan, assignStyles, predictOrder, TPL, CLASSIC, SECTORS, genRules, ruleText, tagOf, isCalm, hintOf, revealCount, revealedSet, allRevealRound, newGame, simulate, resolve, worth, aiOrders, estimates, randomOrder, rng, K };

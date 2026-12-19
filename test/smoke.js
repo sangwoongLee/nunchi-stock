@@ -48,7 +48,8 @@ function client(name, withPeer = true) {
   for (let g = 0; g < 21; g++) {
     const n = 2 + (g % 7), hu = 1 + (g % Math.min(n, 3));
     L.click('n', { v: String(n) });
-    for (let i = 0; i < n; i++) L.click('ai', { i: String(i), v: i < hu ? '0' : (g % 4 === 0 && i === n - 1 ? '2' : '1') });
+    for (let i = 0; i < n; i++) L.click('ai', { i: String(i), v: i < hu ? '0' : '1' });
+    for (let i = hu; i < n; i++) for (let k = 0; k < (g + i) % 4; k++) L.click('sty', { i: String(i) });
     if (g % 5 === 1) L.click('newrules'); if (g % 5 === 2) L.click('classic'); L.click('hide', { v: g % 2 ? '1' : '0' });
     L.click('r', { v: ['8', '10', '12', '15'][g % 4] });
     L.click('start');
@@ -57,8 +58,7 @@ function client(name, withPeer = true) {
       if (L.has(/data-a="go"/)) L.click('go');
       else if (L.has(/data-a="confirm"/) && !L.has(/class="charts"/) && Math.random() < .3) { L.click('f', { v: 'chart' }); if (!L.has(/class="charts"/)) throw Error('no chart grid'); L.click('f', { v: 'all' }); L.trade(); }
       else if (L.has(/data-a="confirm"/)) L.trade();
-      else if (L.has(/data-a="next"/)) L.click('next');
-      else if (L.has(/Claude가 고민 중/)) await sleep(5);
+      else if (L.has(/data-a="next"/)) { if (hu < n && !L.has(/컴퓨터 한마디/)) throw Error('no computer notes'); L.click('next'); }
       else throw Error('local stuck');
     }
     if (!L.has(/우승/)) throw Error('local no end');
@@ -75,7 +75,8 @@ function client(name, withPeer = true) {
   for (const [k, g] of gs.entries()) { g.click('mode', { v: 'online' }); g.type('myname', '친구' + (k + 1)); g.type('joincode', roomCode); g.click('join'); }
   await sleep(40);
   if (!H.has(/참가자 4 \/ 8/)) throw Error('guests not joined: ' + H.pick(/참가자 (\d)/g));
-  H.click('addai'); H.click('addclaude'); await sleep(10);
+  H.click('addai'); H.click('addai'); H.click('seatsty', { i: '4' }); H.click('seatsty', { i: '4' }); await sleep(10);
+  if (!gs[0].has(/공격형/)) throw Error('guest sees no style');
   if (!gs[0].has(/참가자 6 \/ 8/) || !gs[0].has(/로봇 팽/)) throw Error('guest lobby sync');
   H.click('r', { v: '8' }); H.click('hstart'); await sleep(20);
   if (!gs[0].has(/아직 공개되지 않은 규칙/) || !H.has(/공개된 규칙 0 \/ 20/)) throw Error('hidden rules not shown');
@@ -91,7 +92,7 @@ function client(name, withPeer = true) {
       if (!gs[2].has(/data-a="confirm"/)) throw Error('rejoin failed');
     }
     gs[1].trade(); gs[2].trade(); await sleep(40);
-    for (const c of all) if (!c.has(/라운드 결과/)) throw Error(c.name + ' no reveal r' + r);
+    for (const c of all) if (!c.has(/라운드 결과/) || !c.has(/컴퓨터 한마디/)) throw Error(c.name + ' no reveal/notes r' + r);
     if (gs[0].has(/data-a="next"/)) throw Error('guest has next');
     H.click('next'); await sleep(20);
   }
