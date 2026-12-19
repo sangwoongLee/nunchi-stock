@@ -48,15 +48,17 @@ function client(name, withPeer = true) {
   for (let g = 0; g < 21; g++) {
     const n = 2 + (g % 7), hu = 1 + (g % Math.min(n, 3));
     L.click('n', { v: String(n) });
-    for (let i = 0; i < n; i++) L.click('ai', { i: String(i), v: i < hu ? '0' : '1' });
-    L.click('r', { v: ['6', '8', '10'][g % 3] });
+    for (let i = 0; i < n; i++) L.click('ai', { i: String(i), v: i < hu ? '0' : (g % 4 === 0 && i === n - 1 ? '2' : '1') });
+    if (g % 5 === 1) L.click('newrules'); if (g % 5 === 2) L.click('classic'); L.click('hide', { v: g % 2 ? '1' : '0' });
+    L.click('r', { v: ['8', '10', '12', '15'][g % 4] });
     L.click('start');
     let guard = 0;
-    while (!L.has(/data-a="again"/) && guard++ < 400) {
+    while (!L.has(/data-a="again"/) && guard++ < 2000) {
       if (L.has(/data-a="go"/)) L.click('go');
       else if (L.has(/data-a="confirm"/) && !L.has(/class="charts"/) && Math.random() < .3) { L.click('f', { v: 'chart' }); if (!L.has(/class="charts"/)) throw Error('no chart grid'); L.click('f', { v: 'all' }); L.trade(); }
       else if (L.has(/data-a="confirm"/)) L.trade();
       else if (L.has(/data-a="next"/)) L.click('next');
+      else if (L.has(/Claude가 고민 중/)) await sleep(5);
       else throw Error('local stuck');
     }
     if (!L.has(/우승/)) throw Error('local no end');
@@ -73,11 +75,12 @@ function client(name, withPeer = true) {
   for (const [k, g] of gs.entries()) { g.click('mode', { v: 'online' }); g.type('myname', '친구' + (k + 1)); g.type('joincode', roomCode); g.click('join'); }
   await sleep(40);
   if (!H.has(/참가자 4 \/ 8/)) throw Error('guests not joined: ' + H.pick(/참가자 (\d)/g));
-  H.click('addai'); H.click('addai'); await sleep(10);
+  H.click('addai'); H.click('addclaude'); await sleep(10);
   if (!gs[0].has(/참가자 6 \/ 8/) || !gs[0].has(/로봇 팽/)) throw Error('guest lobby sync');
-  H.click('rr', { v: '6' }); H.click('hstart'); await sleep(20);
+  H.click('r', { v: '8' }); H.click('hstart'); await sleep(20);
+  if (!gs[0].has(/아직 공개되지 않은 규칙/) || !H.has(/공개된 규칙 0 \/ 20/)) throw Error('hidden rules not shown');
   const all = [H, ...gs];
-  for (let r = 1; r <= 6; r++) {
+  for (let r = 1; r <= 8; r++) {
     for (const c of all) { if (!c.has(/data-a="confirm"/)) throw Error(c.name + ' not trading in round ' + r); }
     H.trade(); await sleep(10);
     if (!H.has(/주문 완료/) || !gs[0].has(/주문 낸 사람 3 \/ 6/)) throw Error('submit sync');
@@ -87,7 +90,7 @@ function client(name, withPeer = true) {
       gs[2].click('rejoin'); await sleep(30);
       if (!gs[2].has(/data-a="confirm"/)) throw Error('rejoin failed');
     }
-    gs[1].trade(); gs[2].trade(); await sleep(20);
+    gs[1].trade(); gs[2].trade(); await sleep(40);
     for (const c of all) if (!c.has(/라운드 결과/)) throw Error(c.name + ' no reveal r' + r);
     if (gs[0].has(/data-a="next"/)) throw Error('guest has next');
     H.click('next'); await sleep(20);
