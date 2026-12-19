@@ -369,7 +369,7 @@ function rulesPanel(canEdit) {
   const s = G.setup;
   return `<div class="card"><div class="row"><b>규칙</b><span class="tag">${esc(ruleLabel())}</span><span class="sp"></span>${canEdit ? `<button data-a="newrules">새 규칙</button>${s.rules?.kind === 'random' ? '<button data-a="classic">기본 규칙</button>' : ''}` : ''}</div>
     <div class="row seg" style="margin-top:8px"><b style="width:5.5em">규칙 가리기</b>${canEdit ? seg('hide', 1, s.hide, '가리기') + seg('hide', 0, !s.hide, '다 보이기') : `<span>${s.hide ? '가리기' : '다 보이기'}</span>`}</div>
-    <p class="small mut" style="margin:6px 0 0">${s.hide ? `처음엔 종목 규칙이 모두 가려져 있고, 라운드마다 몇 개씩 공개돼요. ${s.rounds}라운드 게임이면 ${1 + Math.ceil(20 / Math.max(1, Math.floor(s.rounds * 0.6)))}라운드에 모두 보여요. 컴퓨터도 가려진 규칙은 모른 채 가격 흐름으로 추리해요.` : '처음부터 모든 규칙이 보여요.'}</p></div>`;
+    <p class="small mut" style="margin:6px 0 0">${s.hide ? `처음엔 종목 규칙이 모두 가려져 있고, 라운드마다 몇 개씩 공개돼요. ${s.rounds}라운드 게임이면 ${1 + Math.ceil(20 / Math.ceil(20 / Math.max(1, Math.floor(s.rounds * 0.6))))}라운드에 모두 보여요. 컴퓨터도 가려진 규칙은 모른 채 가격 흐름으로 추리해요.` : '처음부터 모든 규칙이 보여요.'}</p></div>`;
 }
 function claudePanel() {
   const s = G.setup, any = G.mode === 'online' ? true : s.slots.slice(0, s.n).some(p => p.ai === 'claude');
