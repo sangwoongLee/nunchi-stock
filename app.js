@@ -1,0 +1,423 @@
+/* 눈치 증시 — 화면과 진행 (한 폰으로 / 온라인 방) */
+{
+const app = document.getElementById('app');
+const KEY = 'nunchi-stock-v2';
+const BOT = ['로봇 팽', '로봇 두더지', '로봇 너구리', '로봇 수달', '로봇 고슴도치', '로봇 다람쥐', '로봇 판다'];
+const MAX = 8, PREFIX = 'nunchi-stock-room-';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const won = x => Math.round(x).toLocaleString('ko-KR') + '냥';
+const pf = x => (x > 0 ? '+' : '') + (Math.round(x * 10) / 10).toFixed(1) + '%';
+const cls = x => x > 0.05 ? 'up' : x < -0.05 ? 'dn' : '';
+const cleanName = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 12);
+const zero = () => Array(20).fill(0);
+let G, armed = false;
+
+// 온라인: 연결 객체는 저장하지 않음
+const net = { peer: null, conns: new Map(), conn: null, timer: 0 };
+const canOnline = () => typeof Peer !== 'undefined';
+const cid = (() => { try { let c = localStorage.getItem('nunchi-cid'); if (!c) { c = Math.random().toString(36).slice(2, 12); localStorage.setItem('nunchi-cid', c); } return c; } catch (e) { return Math.random().toString(36).slice(2, 12); } })();
+
+function fresh() {
+  return { scr: 'setup', mode: 'local', myname: '아가곰', joincode: '', setup: { n: 3, rounds: 8, slots: [{ name: '아가곰', ai: false }, ...BOT.map(b => ({ name: b, ai: true }))] }, filter: 'all' };
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(G)); } catch (e) {} }
+function load() { try { const d = JSON.parse(localStorage.getItem(KEY)); return d && d.scr ? d : null; } catch (e) { return null; } }
+const online = () => G.mode === 'online' && (G.room || G.view);
+const isHost = () => G.mode === 'online' && !!G.room;
+const isGuest = () => G.mode === 'online' && !G.room && !!G.view;
+const humans = () => G.st.players.map((p, i) => p.ai ? -1 : i).filter(i => i >= 0);
+const nP = () => G.st ? G.st.players.length : 4;
+
+// ---------- 한 폰으로 ----------
+function startLocal() {
+  const s = G.setup, sl = s.slots.slice(0, s.n);
+  if (!sl.some(p => !p.ai)) { G.err = '사람이 최소 1명은 있어야 해요.'; return; }
+  G.err = '';
+  const pl = sl.map((p, i) => ({ name: cleanName(p.name) || (p.ai ? BOT[i % BOT.length] : '플레이어 ' + (i + 1)), ai: p.ai }));
+  G.st = newGame(pl, s.rounds, 1000, Math.floor(Math.random() * 4e9));
+  beginLocalRound();
+}
+function beginLocalRound() {
+  const st = G.st;
+  G.orders = st.players.map((p, i) => p.ai ? aiOrders(st, i, Math.random, 5 + (i % 4) * 2) : null);
+  G.cur = humans()[0]; G.draft = zero(); G.filter = 'all';
+  G.scr = humans().length > 1 ? 'cover' : 'trade';
+}
+function confirmLocal() {
+  G.orders[G.cur] = G.draft.slice();
+  const next = humans().find(i => i > G.cur);
+  if (next !== undefined) { G.cur = next; G.draft = zero(); G.filter = 'all'; G.scr = 'cover'; return; }
+  resolve(G.st, G.orders); G.scr = 'reveal';
+}
+
+// ---------- 온라인: 방장 ----------
+function newCode() { return String(Math.floor(10000 + Math.random() * 90000)); }
+function hostOpen(resume) {
+  if (!canOnline()) { G.err = '이 화면에서는 온라인 방을 열 수 없어요.'; return; }
+  const name = cleanName(G.myname) || '방장';
+  if (!resume) G.room = { code: newCode(), phase: 'lobby', rounds: 8, seats: [{ name, kind: 'host', cid, on: true }] };
+  else G.room.seats.forEach(s => { if (s.kind === 'net') s.on = false; });
+  G.view = null; G.live = false; G.err = '';
+  closeNet();
+  let tries = 0;
+  const open = () => {
+    const p = new Peer(PREFIX + G.room.code, { debug: 0 });
+    net.peer = p;
+    p.on('open', () => { G.live = true; render(true); });
+    p.on('connection', c => {
+      c.on('data', m => hostMsg(c, m));
+      c.on('close', () => { const s = G.room?.seats.find(x => x.cid === c.cid); if (s && net.conns.get(c.cid) === c) { s.on = false; net.conns.delete(c.cid); broadcast(); render(true); } });
+    });
+    p.on('disconnected', () => { try { p.reconnect(); } catch (e) {} });
+    p.on('error', e => {
+      if (e.type === 'unavailable-id' && !resume && tries++ < 4) { p.destroy(); G.room.code = newCode(); open(); return; }
+      G.err = e.type === 'unavailable-id' ? '방 번호가 아직 사용 중이에요. 잠시 뒤 다시 열어 주세요.' : '온라인 연결에 문제가 생겼어요 (' + esc(e.type) + ').';
+      render(true);
+    });
+  };
+  open();
+  G.scr = scrFor();
+}
+function seatOf(c) { return G.room.seats.findIndex(s => s.cid === c); }
+function hostMsg(conn, m) {
+  if (!m || typeof m !== 'object' || !G.room) return;
+  const R = G.room;
+  if (m.t === 'join') {
+    const c = String(m.cid || '').slice(0, 40), name = cleanName(m.name) || '손님';
+    if (!c || c === cid) return;
+    let i = seatOf(c);
+    if (i < 0) {
+      if (R.phase !== 'lobby' || R.seats.length >= MAX) { conn.send({ t: 'full', started: R.phase !== 'lobby' }); return; }
+      R.seats.push({ name, kind: 'net', cid: c, on: true }); i = R.seats.length - 1;
+    } else { R.seats[i].on = true; if (R.phase === 'lobby') R.seats[i].name = name; }
+    conn.cid = c; net.conns.set(c, conn);
+    broadcast(); render(true); return;
+  }
+  const i = seatOf(conn.cid); if (i < 0 || R.phase !== 'round' || !G.st) return;
+  if (m.t === 'order' && m.round === G.st.round) {
+    G.orders[i] = Array.from({ length: 20 }, (_, j) => Math.max(-9999, Math.min(9999, (Array.isArray(m.order) ? m.order[j] : 0) | 0)));
+    checkAll(); return;
+  }
+  if (m.t === 'unorder' && m.round === G.st.round) { G.orders[i] = null; broadcast(); render(true); }
+}
+function hostStart() {
+  const R = G.room;
+  R.seats = R.seats.filter(s => s.kind !== 'net' || s.on);
+  if (R.seats.length < 2) { G.err = '2명 이상이어야 시작할 수 있어요.'; return; }
+  G.err = '';
+  G.st = newGame(R.seats.map(s => ({ name: s.name, ai: s.kind === 'ai' })), R.rounds, 1000, Math.floor(Math.random() * 4e9));
+  hostRound();
+}
+function hostRound() {
+  const st = G.st;
+  G.orders = G.room.seats.map((s, i) => s.kind === 'ai' ? aiOrders(st, i, Math.random, 5 + (i % 4) * 2) : null);
+  G.room.phase = 'round'; G.cur = 0; G.draft = zero(); G.filter = 'all';
+  broadcast(); G.scr = scrFor();
+}
+function checkAll(force) {
+  const done = G.orders.every(o => o);
+  if (done || force) {
+    resolve(G.st, G.orders.map(o => o || zero()));
+    G.room.phase = 'reveal';
+  }
+  broadcast(); G.scr = scrFor(); render(true);
+}
+function hostNext() {
+  if (G.st.round > G.st.rounds) { G.room.phase = 'end'; broadcast(); G.scr = scrFor(); }
+  else hostRound();
+}
+function hostLobby() { G.room.phase = 'lobby'; G.st = null; G.orders = null; G.room.seats = G.room.seats.filter(s => s.kind !== 'net' || s.on); broadcast(); G.scr = scrFor(); }
+function pub(c) {
+  const R = G.room, st = G.st ? { ...G.st, rs: 0, seed: 0 } : null;
+  return { t: 'state', code: R.code, phase: R.phase, rounds: R.rounds, me: seatOf(c),
+    seats: R.seats.map(s => ({ name: s.name, kind: s.kind, on: s.on })),
+    submitted: R.phase === 'round' && G.orders ? G.orders.map(o => !!o) : [], st };
+}
+function broadcast() { for (const [c, conn] of net.conns) if (conn.open) { try { conn.send(pub(c)); } catch (e) {} } save(); }
+
+// ---------- 온라인: 참가자 ----------
+function guestJoin(code) {
+  if (!canOnline()) { G.err = '이 화면에서는 온라인 방에 들어갈 수 없어요.'; return; }
+  code = String(code || '').replace(/\D/g, '');
+  if (code.length !== 5) { G.err = '방 번호 5자리를 넣어 주세요.'; return; }
+  G.joincode = code; G.room = null; G.err = ''; G.scr = 'conn';
+  closeNet();
+  const p = new Peer({ debug: 0 }); net.peer = p;
+  clearTimeout(net.timer);
+  net.timer = setTimeout(() => { if (G.scr === 'conn') { G.err = '방을 찾지 못했어요. 번호를 확인하고, 방장 화면이 켜져 있는지 봐 주세요.'; G.scr = 'setup'; closeNet(); render(true); } }, 15000);
+  p.on('open', () => {
+    const c = p.connect(PREFIX + code, { reliable: true }); net.conn = c;
+    c.on('open', () => c.send({ t: 'join', cid, name: cleanName(G.myname) || '손님' }));
+    c.on('data', guestMsg);
+    c.on('close', () => { if (net.conn === c) { G.lost = true; render(true); } });
+  });
+  p.on('error', e => {
+    clearTimeout(net.timer);
+    G.err = e.type === 'peer-unavailable' ? '그 번호의 방이 없어요. 번호를 확인해 주세요.' : '온라인 연결에 문제가 생겼어요 (' + esc(e.type) + ').';
+    if (G.scr === 'conn') G.scr = 'setup'; else G.lost = true;
+    render(true);
+  });
+}
+function guestMsg(m) {
+  if (!m || typeof m !== 'object') return;
+  clearTimeout(net.timer);
+  if (m.t === 'full') { G.err = m.started ? '이미 시작한 방이에요.' : '방이 꽉 찼어요 (최대 8명).'; G.scr = 'setup'; G.view = null; closeNet(); render(true); return; }
+  if (m.t !== 'state') return;
+  const prev = G.st?.round;
+  G.view = m; G.st = m.st; G.cur = m.me; G.lost = false;
+  if (G.st && G.st.round !== prev) { G.draft = zero(); G.filter = 'all'; }
+  G.scr = scrFor(); render(true);
+}
+function guestSend(o) { try { net.conn?.send(o); } catch (e) {} }
+function closeNet() { try { net.conn?.close(); } catch (e) {} try { net.peer?.destroy(); } catch (e) {} net.conn = null; net.peer = null; net.conns.clear(); }
+
+function phase() { return isHost() ? G.room.phase : G.view?.phase; }
+function submitted() { return isHost() ? (G.room.phase === 'round' && G.orders ? G.orders.map(o => !!o) : []) : (G.view?.submitted || []); }
+function seats() { return isHost() ? G.room.seats : (G.view?.seats || []); }
+function scrFor() {
+  const ph = phase();
+  if (ph === 'lobby') return 'lobby';
+  if (ph === 'round') return submitted()[G.cur] ? 'wait' : 'trade';
+  if (ph === 'reveal') return 'reveal';
+  if (ph === 'end') return 'end';
+  return 'setup';
+}
+function confirmOrder() {
+  if (!online()) return confirmLocal();
+  if (isHost()) { G.orders[0] = G.draft.slice(); checkAll(); return; }
+  guestSend({ t: 'order', round: G.st.round, order: G.draft.slice() });
+  G.view.submitted = G.view.submitted.slice(); G.view.submitted[G.cur] = true; G.scr = 'wait';
+}
+function unorder() {
+  if (isHost()) { G.orders[0] = null; broadcast(); }
+  else { guestSend({ t: 'unorder', round: G.st.round }); G.view.submitted[G.cur] = false; }
+  G.scr = 'trade';
+}
+
+// ---------- 주문 ----------
+function preview() {
+  const p = G.st.players[G.cur], P = G.st.prices; let c = p.cash;
+  G.draft.forEach((q, j) => { if (q < 0) c -= q * P[j]; });
+  G.draft.forEach((q, j) => { if (q > 0) c -= q * P[j]; });
+  return c;
+}
+function bump(j, d) {
+  const p = G.st.players[G.cur];
+  G.draft[j] = Math.max(G.draft[j] + d, -p.hold[j]);
+  while (preview() < 0 && G.draft[j] > 0) G.draft[j]--;
+}
+function maxBuy(j) { const P = G.st.prices[j]; G.draft[j] = Math.max(0, G.draft[j]); G.draft[j] += Math.floor(preview() / P); }
+function extra(j) {
+  const st = G.st;
+  if (j === 2) return `지금 붕괴 확률 ${Math.min(90, st.streak * 12)}%`;
+  if (j === 11) { const r = st.round, nx = r % 4 ? r + (4 - r % 4) : r; return r % 4 ? (nx <= st.rounds ? `다음 수확: ${nx}라운드` : '남은 수확 없음') : '이번 라운드가 수확철!'; }
+  if (j === 13) return `지난 라운드 산 사람 ${st.lastBuyers[13]}명`;
+  if (j === 18) return `지난 라운드 ${pf(st.last[18])}`;
+  return '';
+}
+const holdersOf = j => G.st.players.filter(p => p.hold[j] > 0).length;
+
+// ---------- 화면 ----------
+const seg = (a, v, cur, label, extraAttr = '') => `<button data-a="${a}" data-v="${v}" aria-pressed="${cur}" ${extraAttr}>${label}</button>`;
+function vSetup() {
+  const s = G.setup, ticks = STOCKS.map(t => `<span>${t.name} ${t.px}</span>`).join('');
+  const resume = G.mode === 'online' && (G.room ? G.room.phase !== 'lobby' || G.room.seats.length > 1 : G.view) ?
+    `<section class="card"><b>${G.room ? `방 ${esc(G.room.code)}에서 하던 게임이 있어요.` : `방 ${esc(G.joincode)}에 있었어요.`}</b><div class="row" style="margin-top:8px"><button class="btn" data-a="${G.room ? 'reopen' : 'rejoin'}">${G.room ? '방 다시 열기' : '다시 들어가기'}</button><button data-a="forget">지우기</button></div></section>` : '';
+  return `<div class="hero"><div class="wrap"><h1>눈치 증시</h1><p>종목 20개가 저마다 다른 규칙으로 움직여요. 남들이 뭘 살지 읽고, 몰래 주문하고, 한꺼번에 공개합니다.</p></div></div>
+  <div class="ticker" aria-hidden="true"><div>${ticks}${ticks}</div></div>
+  <div class="wrap">${resume}
+  <section><div class="row seg">${seg('mode', 'local', G.mode !== 'online', '한 폰으로')}${seg('mode', 'online', G.mode === 'online', '온라인 방')}</div>
+  ${G.mode === 'online' ? vOnlineSetup() : vLocalSetup(s)}
+  <p class="err" role="alert">${esc(G.err || '')}</p></section>
+  <section><h2 style="font-size:28px">종목 20개</h2><p class="mut small" style="margin:6px 0 12px">각 종목의 규칙은 게임 중 카드에 그대로 적혀 있어요.</p>
+  <div class="board">${STOCKS.map(t => `<div class="mini"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><b>${t.name}</b><span class="small mut">${t.tag} · ${t.px}냥</span></div>`).join('')}</div></section>
+  ${howto()}<p class="small mut" style="padding-bottom:30px">종목과 회사 이름은 모두 지어낸 것이에요.</p></div>`;
+}
+function vLocalSetup(s) {
+  return `<p class="mut small" style="margin:10px 0 12px">사람끼리는 폰 하나를 돌려 가며 몰래 주문하고, 컴퓨터는 알아서 둡니다.</p>
+    <div class="row seg" style="margin-bottom:12px"><b style="width:4em">인원</b>${[2, 3, 4, 5, 6, 7, 8].map(n => seg('n', n, s.n === n, n)).join('')}</div>
+    ${s.slots.slice(0, s.n).map((p, i) => `<div class="slot"><input id="p${i}" data-slot="${i}" maxlength="12" value="${esc(p.name)}" aria-label="${i + 1}번 이름"><div class="seg row"><button data-a="ai" data-i="${i}" data-v="0" aria-pressed="${!p.ai}">사람</button><button data-a="ai" data-i="${i}" data-v="1" aria-pressed="${p.ai}">컴퓨터</button></div></div>`).join('')}
+    <div class="row seg" style="margin:12px 0"><b style="width:4em">라운드</b>${[6, 8, 10].map(n => seg('r', n, s.rounds === n, n)).join('')}</div>
+    <p class="mut small">시작 자금은 1,000냥이에요.</p>
+    <button class="btn" data-a="start" style="width:100%">게임 시작</button>`;
+}
+function vOnlineSetup() {
+  if (!canOnline()) return `<p class="card">온라인 방은 이 화면에서 열 수 없어요. GitHub에 올린 게임 주소에서 열어 주세요.</p>`;
+  return `<p class="mut small" style="margin:10px 0 12px">각자 자기 폰으로 들어와서 동시에 해요. 최대 8명, 빈자리는 컴퓨터로 채울 수 있어요.</p>
+    <label class="small" for="myname">내 이름</label><input id="myname" maxlength="12" value="${esc(G.myname)}" style="margin:4px 0 14px">
+    <button class="btn" data-a="host" style="width:100%">방 만들기</button>
+    <p class="small mut" style="margin:16px 0 4px">친구가 만든 방에 들어가기</p>
+    <div class="slot"><input id="joincode" inputmode="numeric" maxlength="5" placeholder="방 번호 5자리" value="${esc(G.joincode)}" aria-label="방 번호"><button class="btn" data-a="join">참가</button></div>
+    <p class="small mut">방장 폰이 게임을 진행하니, 방장은 끝날 때까지 이 화면을 켜 두세요. 같은 와이파이면 잘 되고, 일부 모바일 데이터에서는 연결이 안 될 수 있어요.</p>`;
+}
+function howto() {
+  return `<details><summary>게임 방법</summary><ol>
+  <li>매 라운드 각자 몰래 주문을 넣어요. 산 가격과 판 가격은 모두 지금 시세예요.</li>
+  <li>모두 주문하면 한꺼번에 공개되고, 종목마다 자기 규칙대로 값이 바뀌어요.</li>
+  <li>공통 규칙: 그 종목을 산 사람 1명당 +3%, 판 사람 1명당 −3%예요 (5명 이상이면 조금씩 줄어요). 여기에 ±3% 정도의 작은 흔들림이 더해져요. 느긋곡물은 예외예요.</li>
+  <li>여러 종목이 다른 종목 결과를 따라가요. 계산 순서는 일반 종목 → 거울 → 평균·청개구리 → 그림자·나쁜 뉴스 → 지수예요.</li>
+  <li>마지막 라운드가 끝났을 때 현금과 주식 가치를 더한 총자산이 가장 많은 사람이 이겨요.</li></ol></details>`;
+}
+function standings(st) { return st.players.map((p, i) => `<span class="tag">${esc(p.name)} ${won(worth(st, i))}</span>`).join(' '); }
+function vLobby() {
+  const S = seats(), host = isHost(), code = host ? G.room.code : G.view.code, rounds = host ? G.room.rounds : G.view.rounds;
+  return `<div class="sign"><div class="wrap"><p class="small" style="margin:0">방 번호</p><h1 class="podium" style="letter-spacing:.08em">${esc(code)}</h1>
+    <p style="margin:6px 0 0">${host ? (G.live ? '친구에게 이 페이지 주소와 방 번호를 알려 주세요. 친구는 온라인 방에서 번호를 넣으면 돼요.' : '방을 여는 중이에요…') : '방장이 시작하면 바로 시작돼요.'}</p></div></div>
+  <div class="wrap"><section><h2 style="font-size:24px">참가자 ${S.length} / ${MAX}</h2>
+  ${S.map((s, i) => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><b>${esc(s.name)}</b><span class="tag">${s.kind === 'host' ? '방장' : s.kind === 'ai' ? '컴퓨터' : '사람'}</span>${s.on === false ? '<span class="tag dn">연결 끊김</span>' : ''}${!host && i === G.cur ? '<span class="tag">나</span>' : ''}<span class="sp"></span>${host && s.kind === 'ai' ? `<button data-a="rmai" data-i="${i}">빼기</button>` : ''}</div>`).join('')}
+  ${host ? `<div class="row" style="margin-top:12px"><button data-a="addai" ${S.length >= MAX ? 'disabled' : ''}>+ 컴퓨터 추가</button></div>
+    <div class="row seg" style="margin:14px 0"><b style="width:4em">라운드</b>${[6, 8, 10].map(n => seg('rr', n, rounds === n, n)).join('')}</div>
+    <button class="btn" data-a="hstart" style="width:100%" ${S.length < 2 ? 'disabled' : ''}>게임 시작</button>` : `<p class="mut">라운드 ${rounds}개로 해요.</p>`}
+  <p class="err" role="alert">${esc(G.err || '')}</p>
+  <button data-a="leave" style="margin-top:8px">${armed ? '정말 나갈까요?' : (host ? '방 닫기' : '나가기')}</button>
+  </section></div>`;
+}
+function vConn() { return `<div class="cover"><div><h2>방 ${esc(G.joincode)}</h2><p>들어가는 중이에요…</p><button data-a="cancel" style="margin-top:12px">취소</button></div></div>`; }
+function lostBar() { return G.lost ? `<div class="card" role="alert" style="margin:10px 0"><b>방장과 연결이 끊겼어요.</b><div class="row" style="margin-top:6px"><button class="btn" data-a="rejoin">다시 연결</button></div></div>` : ''; }
+function subLine() {
+  if (!online() || phase() !== 'round') return '';
+  const sb = submitted(), S = seats();
+  return `<p class="small" style="margin:8px 0 0">주문 낸 사람 ${sb.filter(Boolean).length} / ${sb.length}: ${S.map((s, i) => `<span class="tag ${sb[i] ? '' : 'mut'}">${sb[i] ? '✓ ' : ''}${esc(s.name)}</span>`).join(' ')}</p>`;
+}
+function vCover() {
+  const p = G.st.players[G.cur];
+  return `<div class="cover"><div><p class="disp" style="font-size:22px">${G.st.round}라운드</p><h2>${esc(p.name)} 차례</h2><p>다른 사람은 화면을 보지 마세요.</p><button class="btn" data-a="go" style="margin-top:16px;width:220px">내 차례 시작</button></div></div>`;
+}
+function vTrade() {
+  const st = G.st, p = st.players[G.cur], left = preview(), f = G.filter, n = nP();
+  const list = STOCKS.map((t, j) => [t, j]).filter(([t, j]) => f === 'all' || (f === 'mine' ? p.hold[j] > 0 || G.draft[j] : t.sec === f));
+  const k = G.draft.filter(q => q).length;
+  return `<div class="top sign"><div class="wrap">
+    <div class="row"><h1 style="font-size:26px">${st.round} / ${st.rounds} 라운드</h1><span class="sp"></span><b>${esc(p.name)}</b><button data-a="quit" style="background:transparent;min-height:36px;font-size:14px">${armed ? '정말 그만둘까요?' : (online() ? '나가기' : '그만두기')}</button></div>
+    <div class="stats"><div><small>현금</small><b>${won(p.cash)}</b></div><div><small>주문 후 현금</small><b>${won(left)}</b></div><div><small>총자산</small><b>${won(worth(st, G.cur))}</b></div></div>
+  </div></div>
+  <div class="wrap">${lostBar()}
+    <p class="small" style="margin:12px 0 0">${standings(st)}</p>${subLine()}
+    ${howto()}
+    <div class="filters" role="group" aria-label="종목 거르기">${[['all', '전체'], ['tech', '테크'], ['energy', '에너지'], ['food', '식품'], ['ent', '엔터'], ['mine', '내 보유·주문']].map(([a, l]) => `<button data-a="f" data-v="${a}" aria-pressed="${f === a}">${l}</button>`).join('')}</div>
+    ${list.map(([t, j]) => card(t, j, p, n)).join('') || '<p class="mut">해당하는 종목이 없어요.</p>'}
+  </div>
+  <div class="foot"><div class="wrap row"><span class="small">${k ? `주문 ${k}건` : '주문 없이 넘어가도 돼요'}</span><span class="sp"></span>${k ? '<button data-a="clear">비우기</button>' : ''}<button class="btn" data-a="confirm">주문 확정</button></div></div>`;
+}
+function card(t, j, p, n) {
+  const st = G.st, q = G.draft[j], P = st.prices[j], lp = st.round > 1 ? st.last[j] : null, ex = extra(j);
+  const canBuy = preview() >= P;
+  return `<article class="card">
+    <div class="row"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><h3>${t.name}</h3><span class="sp"></span><span class="px">${P}</span>${lp === null ? '' : `<b class="${cls(lp)} small">${pf(lp)}</b>`}</div>
+    <p class="rule"><b>${t.tag}</b>${ruleText(t, n)}</p>
+    <p class="meta" style="margin:0 0 8px">지금 가진 사람 ${holdersOf(j)}명${ex ? ' · ' + ex : ''}</p>
+    <div class="row"><span class="small">보유 <b>${p.hold[j]}</b>주${p.hold[j] ? ` (${won(p.hold[j] * P)})` : ''}</span><span class="sp"></span>
+      <div class="step"><button data-a="b" data-j="${j}" data-d="-5" ${q <= -p.hold[j] ? 'disabled' : ''} aria-label="5주 덜">−5</button><button data-a="b" data-j="${j}" data-d="-1" ${q <= -p.hold[j] ? 'disabled' : ''} aria-label="1주 덜">−</button><output class="${q > 0 ? 'q-buy' : q < 0 ? 'q-sell' : ''}">${q > 0 ? '+' + q : q}</output><button data-a="b" data-j="${j}" data-d="1" ${canBuy || q < 0 ? '' : 'disabled'} aria-label="1주 더">+</button><button data-a="max" data-j="${j}" ${canBuy ? '' : 'disabled'} aria-label="살 수 있는 만큼">최대</button></div>
+    </div>
+    ${q ? `<p class="small" style="margin:6px 0 0">${q > 0 ? `<span class="up">${q}주 매수 · ${won(q * P)}</span>` : `<span class="dn">${-q}주 매도 · ${won(-q * P)}</span>`}</p>` : ''}
+  </article>`;
+}
+function vWait() {
+  const sb = submitted(), offline = seats().some((s, i) => s.on === false && !sb[i]);
+  return `<div class="sign"><div class="wrap"><h1 style="font-size:30px">${G.st.round}라운드 주문 완료</h1><p style="margin:6px 0 0">다른 사람이 다 내면 결과가 나와요.</p></div></div>
+  <div class="wrap">${lostBar()}${subLine()}
+  <section class="row"><button data-a="unorder">주문 고치기</button>${isHost() ? `<button data-a="force">${armed ? '정말 진행할까요?' : '안 낸 사람은 주문 없이 진행'}</button>` : ''}</section>
+  ${isHost() && offline ? '<p class="small mut">연결이 끊긴 사람이 있어요. 다시 들어오면 이어서 할 수 있어요.</p>' : ''}
+  <p class="small">${standings(G.st)}</p></div>`;
+}
+function vReveal() {
+  const st = G.st, L = st.log[st.log.length - 1], names = st.players.map(p => p.name);
+  const order = L.pct.map((x, j) => j).sort((a, b) => L.pct[b] - L.pct[a]);
+  const prev = st.hist[st.hist.length - 2], now = st.hist[st.hist.length - 1];
+  const last = st.round > st.rounds;
+  const rk = st.players.map((p, i) => i).sort((a, b) => now[b] - now[a]), top = Math.max(...now);
+  const nextBtn = !online() || isHost() ? `<button class="btn" data-a="next" style="width:100%">${last ? '최종 결과 보기' : `${st.round}라운드로`}</button>` : `<p class="mut">방장이 ${last ? '최종 결과를 열면' : '다음 라운드를 열면'} 넘어가요.</p>`;
+  return `<div class="sign"><div class="wrap"><h1 style="font-size:34px">${L.round}라운드 결과</h1><p style="margin:6px 0 0">오른 종목 ${L.pct.filter(x => x > 0.05).length}개 · 내린 종목 ${L.pct.filter(x => x < -0.05).length}개</p></div></div>
+  <div class="wrap">${lostBar()}
+  <section><h2 style="font-size:24px">순위</h2>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(names[i])}${online() && i === G.cur ? ' (나)' : ''} <span class="small ${cls(now[i] - prev[i])}">${now[i] >= prev[i] ? '+' : ''}${Math.round(now[i] - prev[i]).toLocaleString('ko-KR')}</span></span><b>${won(now[i])}</b><span class="b"><i style="width:${now[i] / top * 100}%"></i></span></div>`).join('')}
+  ${L.divs.length ? `<p class="small">배당: ${L.divs.map(d => `${esc(names[d.i])} ${won(d.a)} (${STOCKS[d.j].name})`).join(', ')}</p>` : ''}</section>
+  <section>${nextBtn}</section>
+  <section><h2 style="font-size:24px">종목별 등락과 이유</h2>
+  ${order.map(j => { const x = L.pct[j], who = L.done.map((o, i) => o[j] ? `<span class="tag ${o[j] > 0 ? 'up' : 'dn'}">${esc(names[i])} ${o[j] > 0 ? '+' : ''}${o[j]}주</span>` : '').join('');
+    return `<div class="res"><span><b>${STOCKS[j].name}</b> <span class="small mut">${STOCKS[j].tag}</span></span><b class="${cls(x)}">${pf(x)}</b>
+    <span class="bar"><i style="width:${Math.min(100, Math.abs(x) / 60 * 100)}%;background:var(${x >= 0 ? '--up' : '--dn'})"></i></span>
+    <span class="why">${L.before[j]} → ${L.after[j]}냥 · ${esc(L.why[j])}${STOCKS[j].calm ? '' : ' · 공통·흔들림 포함'}</span>${who ? `<span class="who">${who}</span>` : ''}</div>`; }).join('')}
+  </section>
+  <section>${nextBtn}</section></div>`;
+}
+function vEnd() {
+  const st = G.st, now = st.players.map((p, i) => worth(st, i)), rk = now.map((x, i) => i).sort((a, b) => now[b] - now[a]);
+  const hi = Math.max(...st.hist.flat());
+  const spark = i => { const h = st.hist.map(r => r[i]); return `<svg viewBox="0 0 100 30" preserveAspectRatio="none" style="width:100%;height:36px;display:block" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" points="${h.map((v, k) => `${k / (h.length - 1) * 100},${30 - v / hi * 28}`).join(' ')}"/></svg>`; };
+  const best = i => { let b = -1, bv = 0; st.players[i].hold.forEach((h, j) => { if (h * st.prices[j] > bv) { bv = h * st.prices[j]; b = j; } }); return b < 0 ? '전부 현금' : `가장 큰 보유: ${STOCKS[b].name}`; };
+  const btns = !online() ? `<button class="btn" data-a="again" style="flex:1">같은 설정으로 다시</button><button data-a="home" style="flex:1">처음으로</button>`
+    : isHost() ? `<button class="btn" data-a="hlobby" style="flex:1">같은 방에서 다시</button><button data-a="leave" style="flex:1">${armed ? '정말 닫을까요?' : '방 닫기'}</button>`
+    : `<p class="mut" style="flex:1">방장이 다시 시작하면 대기실로 돌아가요.</p><button data-a="leave">${armed ? '정말 나갈까요?' : '나가기'}</button>`;
+  return `<div class="hero"><div class="wrap"><p class="disp" style="font-size:22px">최종 결과</p><h1 class="podium">${esc(st.players[rk[0]].name)} 우승</h1><p>${won(now[rk[0]])} · 수익률 ${pf((now[rk[0]] / st.cash0 - 1) * 100)}</p></div></div>
+  <div class="wrap"><section>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(st.players[i].name)}<br><span class="small mut">${best(i)}</span></span><span style="text-align:end"><b>${won(now[i])}</b><br><span class="small ${cls(now[i] - st.cash0)}">${pf((now[i] / st.cash0 - 1) * 100)}</span></span><span style="grid-column:2/-1">${spark(i)}</span></div>`).join('')}</section>
+  <section class="row">${btns}</section></div>`;
+}
+
+function render(keep) {
+  const v = { setup: vSetup, cover: vCover, trade: vTrade, wait: vWait, reveal: vReveal, end: vEnd, lobby: vLobby, conn: vConn }[G.scr] || vSetup;
+  const y = window.scrollY, f = document.activeElement?.id;
+  app.innerHTML = v(); save();
+  if (keep) { window.scrollTo(0, y); if (f) document.getElementById(f)?.focus({ preventScroll: true }); }
+}
+function toSetup() { closeNet(); const keep = { setup: G.setup, myname: G.myname, mode: G.mode, joincode: G.joincode }; G = Object.assign(fresh(), keep); }
+
+document.addEventListener('input', e => {
+  const t = e.target, i = t.dataset.slot;
+  if (i !== undefined) G.setup.slots[+i].name = t.value;
+  if (t.id === 'myname') G.myname = t.value;
+  if (t.id === 'joincode') G.joincode = t.value.replace(/\D/g, '').slice(0, 5);
+  save();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'joincode') document.querySelector('[data-a="join"]')?.click(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
+  const a = b.dataset.a, v = b.dataset.v, j = +b.dataset.j;
+  const wasArmed = armed; if (!['quit', 'leave', 'force'].includes(a)) armed = false;
+  let top = false;
+  switch (a) {
+    case 'mode': G.mode = v; G.err = ''; break;
+    case 'n': G.setup.n = +v; break;
+    case 'r': G.setup.rounds = +v; break;
+    case 'ai': G.setup.slots[+b.dataset.i].ai = v === '1'; break;
+    case 'start': startLocal(); top = true; break;
+    case 'go': G.scr = 'trade'; top = true; break;
+    case 'f': G.filter = v; break;
+    case 'b': bump(j, +b.dataset.d); break;
+    case 'max': maxBuy(j); break;
+    case 'clear': G.draft = zero(); break;
+    case 'confirm': confirmOrder(); top = true; break;
+    case 'unorder': unorder(); top = true; break;
+    case 'next': if (isHost()) hostNext(); else if (G.st.round > G.st.rounds) G.scr = 'end'; else beginLocalRound(); top = true; break;
+    case 'again': { G.st = null; startLocal(); top = true; break; }
+    case 'home': toSetup(); top = true; break;
+    case 'quit': if (!wasArmed) { armed = true; break; } armed = false; toSetup(); top = true; break;
+    // 온라인
+    case 'host': hostOpen(false); top = true; break;
+    case 'reopen': hostOpen(true); top = true; break;
+    case 'join': guestJoin(G.joincode); top = true; break;
+    case 'rejoin': guestJoin(G.joincode); top = true; break;
+    case 'cancel': closeNet(); clearTimeout(net.timer); G.scr = 'setup'; break;
+    case 'forget': toSetup(); G.room = null; G.view = null; break;
+    case 'addai': if (G.room.seats.length < MAX) { const used = new Set(G.room.seats.map(s => s.name)); G.room.seats.push({ name: BOT.find(x => !used.has(x)) || '로봇', kind: 'ai', on: true }); broadcast(); } break;
+    case 'rmai': G.room.seats.splice(+b.dataset.i, 1); broadcast(); break;
+    case 'rr': G.room.rounds = +v; broadcast(); break;
+    case 'hstart': hostStart(); top = true; break;
+    case 'force': if (!wasArmed) { armed = true; break; } armed = false; checkAll(true); top = true; break;
+    case 'hlobby': hostLobby(); top = true; break;
+    case 'leave': if (!wasArmed) { armed = true; break; } armed = false; toSetup(); top = true; break;
+  }
+  render(!top); if (top) window.scrollTo(0, 0);
+  if (!top && b.dataset.j !== undefined) { const nb = app.querySelector(`[data-a="${a}"][data-j="${j}"]${b.dataset.d ? `[data-d="${b.dataset.d}"]` : ''}`); if (nb && !nb.disabled) nb.focus({ preventScroll: true }); }
+});
+
+function boot(d) {
+  G = d && d.scr ? d : (load() || fresh());
+  // 연결은 새로 맺어야 하므로 온라인 게임은 시작 화면에서 다시 열기
+  if (G.mode === 'online' && !['setup'].includes(G.scr)) G.scr = 'setup';
+  if (G.mode === 'online' && !G.room && !G.view) G.scr = 'setup';
+  G.lost = false; G.live = false;
+  render();
+}
+window.claude?.hot?.snapshot?.(() => G);
+window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.hot?.data ?? {});
+}

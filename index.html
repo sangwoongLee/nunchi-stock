@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>눈치 증시</title>
+<meta name="claude:search" content="눈치 증시는 2~8명이 하는 가상 주식 대결 게임입니다. 종목 20개가 저마다 다른 규칙으로 움직여서, 상대가 무엇을 살지 읽고 몰래 주문을 넣은 뒤 한꺼번에 공개합니다. 한 폰을 돌려 가며 하거나, 방 번호로 각자 폰에서 동시에 할 수 있고, 컴퓨터 상대도 있습니다. 노란 간판과 빨강·파랑 시세판 느낌의 보드게임, 심리전, 투자 시뮬레이션입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Noto+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121214);--ink:light-dark(#141414,#f1f1f1);--mut:light-dark(#5b5b5b,#a9a9ae);--card:light-dark(#f4f4f2,#1e1e22);--line:light-dark(#dcdcd8,#323238);--sign:#ffd23f;--signink:#141414;--up:light-dark(#d7261e,#ff6b6b);--dn:light-dark(#1f5bd8,#7aa5ff);--tech:#6c4cf5;--energy:#e8700f;--food:#25904f;--ent:#d93b86}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.disp{font-family:"Black Han Sans","Noto Sans KR",sans-serif;font-weight:400;line-height:1.05;margin:0}
+button{font:inherit;color:inherit;cursor:pointer;border:0;border-radius:10px;min-height:44px;padding:0 14px;background:var(--card)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--sign);outline-offset:2px}
+button:disabled{opacity:.35;cursor:default}
+input{font:inherit;font-size:16px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 12px;width:100%}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px}
+.sign{background:var(--sign);color:var(--signink)}
+.sign .wrap{padding-block:14px}
+.ticker{overflow:hidden;white-space:nowrap;background:#141414;color:#fff;font-size:13px;padding:6px 0}
+.ticker div{display:inline-block;animation:tk 60s linear infinite;padding-left:100%}
+.ticker span{margin-right:22px}
+@keyframes tk{to{transform:translateX(-100%)}}
+@media(prefers-reduced-motion:reduce){.ticker div{animation:none;padding-left:16px}}
+.up{color:var(--up)}.dn{color:var(--dn)}
+.btn{background:#141414;color:#fff;font-weight:700;padding:0 22px}
+:root[data-theme=dark] .btn{background:var(--sign);color:var(--signink)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .btn{background:var(--sign);color:var(--signink)}}
+.sign .btn{background:#141414;color:#fff}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{flex:1}
+.chip{display:inline-block;font-size:13px;font-weight:700;color:#fff;border-radius:999px;padding:1px 9px}
+.tech{background:var(--tech)}.energy{background:var(--energy)}.food{background:var(--food)}.ent{background:var(--ent)}
+.seg button{background:var(--card);border:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:#141414;color:#fff;border-color:#141414}
+:root[data-theme=dark] .seg button[aria-pressed=true]{background:var(--sign);color:#141414}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .seg button[aria-pressed=true]{background:var(--sign);color:#141414}}
+.mut{color:var(--mut)}
+.small{font-size:13px}
+section{padding-block:18px}
+/* 시작 화면 */
+.hero{background:var(--sign);color:var(--signink);padding:28px 0 22px}
+.hero h1{font-size:clamp(44px,12vw,72px)}
+.hero p{margin:8px 0 0;max-width:34em}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.mini{background:var(--card);border-radius:12px;padding:10px 12px}
+.mini b{display:block;font-size:15px}
+.slot{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:8px}
+/* 거래 화면 */
+.top{position:sticky;top:0;z-index:5}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.stats div{background:rgba(255,255,255,.55);border-radius:10px;padding:6px 10px}
+.stats small{display:block;font-size:13px}
+.stats b{font-size:18px}
+.filters{display:flex;gap:6px;overflow-x:auto;padding:12px 0 4px}
+.filters button{flex:none;min-height:36px;border:1px solid var(--line);background:var(--bg)}
+.filters button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.card{background:var(--card);border-radius:14px;padding:12px 14px;margin:10px 0}
+.card h3{margin:0;font-size:17px}
+.px{font-family:"Black Han Sans",sans-serif;font-size:24px;line-height:1}
+.rule{margin:8px 0;font-size:15px}
+.rule b{margin-right:6px}
+.meta{font-size:13px;color:var(--mut)}
+.step{display:flex;gap:4px;align-items:center}
+.step button{min-width:44px;padding:0 6px;background:var(--bg);border:1px solid var(--line);font-weight:700}
+.step output{min-width:46px;text-align:center;font-weight:700;font-size:18px}
+.q-buy{color:var(--up)}.q-sell{color:var(--dn)}
+.foot{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}
+.cover{min-height:100svh;display:grid;place-items:center;text-align:center;background:var(--sign);color:var(--signink);padding:24px}
+.cover h2{font-size:clamp(36px,10vw,60px);margin:10px 0}
+details{background:var(--card);border-radius:12px;padding:10px 14px;margin-top:12px}
+summary{cursor:pointer;font-weight:700;min-height:28px}
+details ol{padding-left:20px;margin:8px 0 0}
+/* 결과 */
+.res{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.res .bar{grid-column:1/-1;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+.res .bar i{display:block;height:100%}
+.res .why{grid-column:1/-1;font-size:14px;color:var(--mut)}
+.res .who{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
+.tag{font-size:13px;border:1px solid var(--line);border-radius:999px;padding:0 8px}
+.rank{display:grid;grid-template-columns:2em minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:8px 0}
+.rank .b{grid-column:2/-1;height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.rank .b i{display:block;height:100%;background:var(--sign)}
+.big{font-family:"Black Han Sans",sans-serif;font-size:26px}
+.podium{font-size:clamp(36px,10vw,56px)}
+.err{color:var(--up);font-weight:700;min-height:1.5em}
+.seg{flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div id="app"><div class="hero"><div class="wrap"><h1>눈치 증시</h1><p>불러오는 중…</p></div></div></div>
+<script src="vendor/peerjs.min.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
