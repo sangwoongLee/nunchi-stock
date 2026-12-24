@@ -7,7 +7,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // --- 가짜 PeerJS ---
 const peers = new Map();
 class Emitter { constructor() { this.h = {}; } on(e, f) { (this.h[e] ||= []).push(f); } emit(e, ...a) { (this.h[e] || []).forEach(f => f(...a)); } }
-class Conn extends Emitter { constructor() { super(); this.open = false; } send(m) { const o = this.other; const d = structuredClone(m); setTimeout(() => o.open && o.emit('data', d), 1); } close() { if (!this.open) return; this.open = false; this.other.open = false; this.emit('close'); this.other.emit('close'); } }
+const sent = []; class Conn extends Emitter { constructor() { super(); this.open = false; } send(m) { const o = this.other; const d = structuredClone(m); if (d && d.t === 'state') sent.push(d); setTimeout(() => o.open && o.emit('data', d), 1); } close() { if (!this.open) return; this.open = false; this.other.open = false; this.emit('close'); this.other.emit('close'); } }
 class Peer extends Emitter {
   constructor(id) { super(); if (typeof id !== 'string') id = 'anon' + Math.random(); this.id = id;
     setTimeout(() => { if (peers.has(id)) return this.emit('error', { type: 'unavailable-id' }); peers.set(id, this); this.emit('open', id); }, 2); }
@@ -21,7 +21,8 @@ function client(name, withPeer = true) {
   const handlers = {}, app = { innerHTML: '', querySelector: () => null }, store = {};
   const ctx = { console, Math, JSON, String, Array, Object, Number, Date, Map, Set, setTimeout, clearTimeout, structuredClone,
     document: { getElementById: () => app, addEventListener: (t, f) => (handlers[t] = f), querySelector: () => null },
-    localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => (store[k] = v) }, scrollY: 0, scrollTo() {} };
+    localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => (store[k] = v), removeItem: k => delete store[k] }, scrollY: 0, scrollTo() {},
+    btoa: s => Buffer.from(s, 'binary').toString('base64'), atob: s => Buffer.from(s, 'base64').toString('binary') };
   if (withPeer) ctx.Peer = Peer;
   ctx.window = ctx; vm.createContext(ctx); code.forEach(c => vm.runInContext(c, ctx));
   const check = a => { if (/NaN|undefined|\[object/.test(app.innerHTML)) throw Error(`${name}: bad text after ${a}: ` + (app.innerHTML.match(/.{60}(NaN|undefined|\[object).{30}/) || [])[0]); };
@@ -29,6 +30,7 @@ function client(name, withPeer = true) {
     name, app, has: re => re.test(app.innerHTML), pick: re => [...app.innerHTML.matchAll(re)].map(m => m[1]),
     click(a, d = {}) { handlers.click({ target: { dataset: { a, ...d }, disabled: false, closest() { return this; } } }); check(a); },
     type(id, value, data = {}) { handlers.input({ target: { id, value, dataset: data } }); },
+    change(e, value, type = 'text') { handlers.change({ target: { id: 'e-' + e, value: String(value), type, checked: !!value, dataset: { e } } }); check('change ' + e); },
     // 주문 화면이면 무작위로 사고팔고 확정
     trade() {
       const buy = c.pick(/data-a="max" data-j="(\d+)" (?!disabled)/g);
@@ -64,6 +66,26 @@ function client(name, withPeer = true) {
     if (!L.has(/우승/)) throw Error('local no end');
     games++; L.click('home');
   }
+  // 규칙 만들기: 직접 만든 규칙, 라이벌 짝 맞추기, 숫자 고치기, 공유 코드
+  L.click('emake'); if (!L.has(/규칙 만들기/) || !L.has(/data-a="ej"/)) throw Error('editor');
+  L.click('ej', { i: '3' }); L.change('t', 'custom'); L.click('eadd', { w: 'conds' });
+  L.change('a.conds.0.x', 'round'); L.change('a.conds.0.op', 'mul'); L.change('a.conds.0.v', 3); L.change('a.conds.0.eff', 20);
+  L.change('a.terms.0.x', 'other'); L.change('tg', 0); L.change('a.tag', '따라쟁이'); L.type('e-name', '내가만든주', { e: 'name' }); L.change('px', 150);
+  if (!L.has(/라운드 번호가 3의 배수이면 \+20%/) || !L.has(/외톨이로보틱스의 이번 등락률의 \+5%만큼/)) throw Error('custom text: ' + (L.app.innerHTML.match(/카드 문장: [^<]+/) || [])[0]);
+  L.click('ej', { i: '5' }); L.change('tg', 9); if (!L.has(/그늘전력도 해돋이태양광의 라이벌로/)) throw Error('duel pairing');
+  L.click('ej', { i: '10' }); L.change('a.u', 7); if (!L.has(/매 라운드 \+7%/)) throw Error('number edit');
+  L.click('ecopy'); const code = (L.app.innerHTML.match(/id="ecodeout"[^>]*>([^<]+)</) || [])[1]; if (!code || !code.startsWith('NS1.')) throw Error('share code');
+  L.click('eclassic'); L.type('ecode', code); L.click('eload'); if (!L.has(/코드의 규칙을 불러왔어요/) || !L.has(/내가만든주/)) throw Error('code load');
+  L.click('esave'); if (!L.has(/내 규칙/) || L.has(/규칙 만들기<\/h1>/)) throw Error('save');
+  for (let g = 0; g < 4; g++) {
+    L.click('n', { v: '4' }); L.click('hide', { v: g % 2 ? '0' : '1' }); L.click('r', { v: '8' }); L.click('start');
+    let guard = 0;
+    while (!L.has(/data-a="again"/) && guard++ < 500) { if (L.has(/data-a="go"/)) L.click('go'); else if (L.has(/data-a="confirm"/)) L.trade(); else if (L.has(/data-a="next"/)) L.click('next'); else throw Error('custom stuck'); }
+    if (!L.has(/따라쟁이/)) throw Error('custom rule not shown at end');
+    L.click('home');
+  }
+  L.click('classic'); L.click('mine'); if (!L.has(/내 규칙/)) throw Error('load mine');
+  console.log('editor OK');
   L.click('mode', { v: 'online' }); if (!L.has(/GitHub에 올린 게임 주소/)) throw Error('no-peer notice');
   console.log('local OK', games, 'games');
 
@@ -79,7 +101,8 @@ function client(name, withPeer = true) {
   if (!gs[0].has(/공격형/)) throw Error('guest sees no style');
   if (!gs[0].has(/참가자 6 \/ 8/) || !gs[0].has(/로봇 팽/)) throw Error('guest lobby sync');
   H.click('r', { v: '8' }); H.click('hstart'); await sleep(20);
-  if (!gs[0].has(/아직 공개되지 않은 규칙/) || !H.has(/공개된 규칙 0 \/ 20/)) throw Error('hidden rules not shown');
+  if (!gs[0].has(/class="blank"/) || !H.has(/드러난 단어 0 \/ \d+/)) throw Error('hidden words not shown');
+  { const m = sent[sent.length - 1]; const hid = m.st.rules.filter(r => r.t === 'hidden'); if (hid.length !== 20 || hid.some(r => Object.keys(r.a).length || r.segs.some(g => g.h && 'x' in g))) throw Error('hidden words leaked'); }
   const all = [H, ...gs];
   for (let r = 1; r <= 8; r++) {
     for (const c of all) { if (!c.has(/data-a="confirm"/)) throw Error(c.name + ' not trading in round ' + r); }

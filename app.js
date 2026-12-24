@@ -28,8 +28,8 @@ function load() { try { const d = JSON.parse(localStorage.getItem(KEY)); return 
 const online = () => G.mode === 'online' && (G.room || G.view);
 const isHost = () => G.mode === 'online' && !!G.room;
 const humans = () => G.st.players.map((p, i) => p.ai ? -1 : i).filter(i => i >= 0);
-const setupRules = () => G.setup.rules?.kind === 'random' ? genRules(G.setup.rules.seed) : CLASSIC;
-const ruleLabel = () => G.setup.rules?.kind === 'random' ? `새 규칙 #${G.setup.rules.seed % 10000}` : '기본 규칙';
+const setupRules = () => G.setup.rules?.kind === 'random' ? genRules(G.setup.rules.seed) : G.setup.rules?.kind === 'custom' && Array.isArray(G.setup.rules.set) ? G.setup.rules.set : CLASSIC;
+const ruleLabel = () => G.setup.rules?.kind === 'random' ? `새 규칙 #${G.setup.rules.seed % 10000}` : G.setup.rules?.kind === 'custom' ? '내 규칙' : '기본 규칙';
 const kindLabel = k => k === 'host' ? '방장' : k === 'ai' ? '컴퓨터' : '사람';
 const styleName = k => STYLES[k] ? STYLES[k].name : '성향 무작위';
 const STYLE_OPTS = ['random', ...STYLE_KEYS];
@@ -154,9 +154,9 @@ function hostLobby() { G.room.phase = 'lobby'; G.st = null; G.orders = null; G.r
 function publicState() {
   const st = G.st; if (!st) return null;
   const known = revealedSet(st), cnt = revealCount(st, st.round);
-  const rest = st.revOrder.slice(cnt).sort((a, b) => a - b);
-  return { ...st, rs: 0, seed: 0, revOrder: st.revOrder.slice(0, cnt).concat(rest),
-    rules: st.rules.map((s, j) => known[j] ? s : { name: s.name, sec: s.sec, px: s.px, t: 'hidden', a: {}, tg: null }),
+  const rest = st.tokOrder.slice(cnt).sort((a, b) => a - b);
+  return { ...st, rs: 0, seed: 0, tokOrder: st.tokOrder.slice(0, cnt).concat(rest),
+    rules: st.rules.map((s, j) => known[j] ? s : { name: s.name, sec: s.sec, px: s.px, t: 'hidden', a: {}, tg: null, segs: maskedSegs(st, j).map(g => g.h ? { k: g.k, h: true, i: g.i } : g) }),
     mem: st.mem.map((m, j) => known[j] ? m : {}),
     log: st.log.map(L => ({ ...L, why: L.why.map((w, j) => known[j] ? w : '') })) };
 }
@@ -195,8 +195,8 @@ function guestJoin(code) {
 function validState(st) {
   if (st === null) return true;
   if (!st || !Array.isArray(st.rules) || st.rules.length !== 20 || !Array.isArray(st.players) || !st.players.length || st.players.length > MAX) return false;
-  if (!st.rules.every(r => r && (TPL[r.t] || r.t === 'hidden') && SECTORS[r.sec] && Number.isFinite(r.px))) return false;
-  return Array.isArray(st.prices) && st.prices.length === 20 && st.prices.every(Number.isFinite) && Array.isArray(st.log) && Array.isArray(st.hist) && Array.isArray(st.revOrder);
+  if (!st.rules.every(okRule) || !Array.isArray(st.tokN) || st.tokN.length !== 20 || !st.tokN.every(Number.isInteger)) return false;
+  return Array.isArray(st.prices) && st.prices.length === 20 && st.prices.every(Number.isFinite) && Array.isArray(st.log) && Array.isArray(st.hist) && Array.isArray(st.tokOrder);
 }
 function guestMsg(m) {
   if (!m || typeof m !== 'object') return;
@@ -250,6 +250,15 @@ function maxBuy(j) { const P = G.st.prices[j]; G.draft[j] = Math.max(0, G.draft[
 const holdersOf = j => G.st.players.filter(p => p.hold[j] > 0).length;
 const nameOf = j => esc(G.st.rules[j].name);
 const known = () => revealedSet(G.st);
+// 규칙 문장을 화면용으로: 가려진 단어는 빈칸, 이번에 새로 드러난 단어는 강조
+const BLANK = { n: '?', w: '???', s: '종목?', t: '???' };
+const freshTok = (st, L) => new Set(L ? st.tokOrder.slice(revealCount(st, L.round), revealCount(st, st.round)) : []);
+function ruleParts(st, j, fresh) {
+  const segs = maskedSegs(st, j), hide = st.hide;
+  const show = g => g.h ? `<span class="blank" title="가려진 단어">${BLANK[g.k] || '?'}</span>` : !g.k ? esc(g.x) : fresh?.has(j * 100 + g.i) ? `<mark class="fresh">${esc(g.x)}</mark>` : hide ? `<span class="kw">${esc(g.x)}</span>` : esc(g.x);
+  const tag = segs[0]?.k === 't' ? segs[0] : null;
+  return { tag: tag ? show(tag) : '', body: segs.slice(tag ? 1 : 0).map(show).join('') };
+}
 
 // ---------- 차트 ----------
 const histOf = j => [G.st.rules[j].px, ...G.st.log.map(l => l.after[j])];
@@ -263,7 +272,7 @@ function spark(h, height) {
 function chartGrid() {
   const k = known();
   return `<div class="charts">${G.st.rules.map((t, j) => { const h = histOf(j), ch = (h[h.length - 1] / h[0] - 1) * 100;
-    return `<div class="chartbox"><div class="row"><b class="small">${nameOf(j)}</b><span class="sp"></span><b>${h[h.length - 1]}</b></div>${spark(h, 54)}<div class="row small mut"><span>${k[j] ? esc(tagOf(G.st, j)) : '???'}</span><span class="sp"></span><span class="${cls(ch)}">처음부터 ${pf(ch)}</span></div></div>`; }).join('')}</div>
+    return `<div class="chartbox"><div class="row"><b class="small">${nameOf(j)}</b><span class="sp"></span><b>${h[h.length - 1]}</b></div>${spark(h, 54)}<div class="row small mut"><span>${ruleParts(G.st, j).tag}</span><span class="sp"></span><span class="${cls(ch)}">처음부터 ${pf(ch)}</span></div></div>`; }).join('')}</div>
   <p class="small mut">점선은 시작 가격이에요. 라운드마다 한 칸씩 이어져요.</p>`;
 }
 
@@ -285,10 +294,112 @@ function countdown(label) {
 // ---------- 화면 ----------
 const seg = (a, v, cur, label) => `<button data-a="${a}" data-v="${v}" aria-pressed="${cur}">${label}</button>`;
 function rulesPanel(canEdit) {
-  const s = G.setup;
-  return `<div class="card"><div class="row"><b>규칙</b><span class="tag">${esc(ruleLabel())}</span><span class="sp"></span>${canEdit ? `<button data-a="newrules">새 규칙</button>${s.rules?.kind === 'random' ? '<button data-a="classic">기본 규칙</button>' : ''}` : ''}</div>
-    <div class="row seg" style="margin-top:8px"><b style="width:5.5em">규칙 가리기</b>${canEdit ? seg('hide', 1, s.hide, '가리기') + seg('hide', 0, !s.hide, '다 보이기') : `<span>${s.hide ? '가리기' : '다 보이기'}</span>`}</div>
-    <p class="small mut" style="margin:6px 0 0">${s.hide ? `처음엔 종목 규칙이 모두 가려져 있고, 라운드마다 몇 개씩 공개돼요. ${s.rounds}라운드 게임이면 ${1 + Math.ceil(20 / Math.ceil(20 / Math.max(1, Math.floor(s.rounds * 0.6))))}라운드에 모두 보여요. 컴퓨터도 가려진 규칙은 모른 채 가격 흐름으로 추리해요.` : '처음부터 모든 규칙이 보여요.'}</p></div>`;
+  const s = G.setup, kind = s.rules?.kind || 'classic', mine = store.get(MYKEY);
+  const probe = newGame([{ name: 'a' }, { name: 'b' }], s.rounds, 1000, 1, setupRules(), true);
+  const btns = canEdit ? `<div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><button data-a="emake">규칙 만들기</button><button data-a="newrules">무작위 새 규칙</button>${kind !== 'classic' ? '<button data-a="classic">기본 규칙</button>' : ''}${mine && kind !== 'custom' ? '<button data-a="mine">내 규칙 불러오기</button>' : ''}</div>` : '';
+  return `<div class="card"><div class="row"><b>규칙</b><span class="tag">${esc(ruleLabel())}</span></div>${btns}
+    <div class="row seg" style="margin-top:8px"><b style="width:5.5em">단어 가리기</b>${canEdit ? seg('hide', 1, s.hide, '가리기') + seg('hide', 0, !s.hide, '다 보이기') : `<span>${s.hide ? '가리기' : '다 보이기'}</span>`}</div>
+    <p class="small mut" style="margin:6px 0 0">${s.hide ? `규칙 문장 속 숫자·핵심 낱말·종목 이름 ${tokTotal(probe)}개가 가려진 채 시작하고, 라운드마다 몇 개씩 드러나요. ${s.rounds}라운드 게임이면 ${allRevealRound(probe)}라운드에 모두 보여요. 컴퓨터도 가려진 단어는 모른 채 추리해요.` : '처음부터 모든 규칙이 보여요.'}</p>
+    ${G.ruleNotes?.length ? `<p class="small" role="status" style="margin:6px 0 0">${G.ruleNotes.map(esc).join('<br>')}</p>` : ''}</div>`;
+}
+
+// ---------- 규칙 만들기 ----------
+const MYKEY = 'nunchi-myrules';
+const clone = x => JSON.parse(JSON.stringify(x));
+const TYPE_OPTS = Object.keys(TPL).filter(t => t !== 'custom');
+const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+// 평균·청개구리는 같은 업종에서 따라갈 종목을 바로 채워 미리보기가 맞게
+function autoTargets(set) {
+  set.forEach((x, j) => { if (x.t === 'secavg' || x.t === 'contra') x.tg = set.map((y, k) => k !== j && y.sec === x.sec && phOf(y) <= 2 && !['secavg', 'contra'].includes(y.t) ? k : -1).filter(k => k >= 0); });
+}
+function openEditor() { G.edit = { set: clone(setupRules()), j: null, notes: [], code: '', paste: '', back: G.scr }; autoTargets(G.edit.set); G.err = ''; G.scr = 'edit'; }
+function tplForm(r, j, set) {
+  const segs = parseSegs(rawText(r, 4, set));
+  const targets = r.t === 'duel' ? set.map((y, k) => k !== j ? k : -1).filter(k => k >= 0) : set.map((y, k) => k !== j && phOf(y) === 1 ? k : -1).filter(k => k >= 0);
+  return `<p class="rule ed">${segs.map(g => {
+    if (!g.k) return esc(g.x);
+    if (g.k === 'n') return `<input class="ein" type="number" step="any" inputmode="numeric" id="e-a.${esc(g.key)}" data-e="a.${esc(g.key)}" value="${esc(g.x)}" aria-label="숫자">`;
+    if (g.k === 's') return `<select id="e-tg" data-e="tg" aria-label="대상 종목">${r.tg === null || r.tg === undefined ? '<option value="">고르기</option>' : ''}${targets.map(k => opt(k, set[k].name, r.tg)).join('')}</select>`;
+    return `<b>${esc(g.x)}</b>`;
+  }).join('')}</p>
+  ${r.t === 'duel' ? '<p class="small mut">라이벌을 고르면 그 종목도 이 종목의 라이벌로 바뀌어요.</p>' : ''}
+  ${r.t === 'secavg' || r.t === 'contra' ? '<p class="small mut">같은 업종의 일반 종목을 자동으로 따라가요.</p>' : ''}`;
+}
+function customForm(r, j, set) {
+  const A = r.a, subj = cur => Object.keys(SUBJ).map(x => opt(x, SUBJ[x].w, cur)).join('');
+  const terms = A.terms.map((t, i) => `<div class="erow"><select id="e-a.terms.${i}.x" data-e="a.terms.${i}.x" aria-label="어떤 값">${subj(t.x)}</select><span>${SUBJ[t.x].pct ? '의' : `1${SUBJ[t.x].unit || ''}당`}</span><input class="ein" type="number" step="any" id="e-a.terms.${i}.k" data-e="a.terms.${i}.k" value="${t.k}" aria-label="몇 %"><span>%${SUBJ[t.x].pct ? '만큼' : ''}</span><button data-a="edel" data-w="terms" data-i="${i}">빼기</button></div>`).join('');
+  const conds = A.conds.map((q, i) => `<div class="erow"><span>만약</span><select id="e-a.conds.${i}.x" data-e="a.conds.${i}.x" aria-label="어떤 값">${subj(q.x)}</select><select id="e-a.conds.${i}.op" data-e="a.conds.${i}.op" aria-label="비교">${Object.keys(OPS).map(o => opt(o, OPS[o], q.op)).join('')}</select>${q.op === 'even' || q.op === 'odd' ? '' : `<input class="ein" type="number" step="any" id="e-a.conds.${i}.v" data-e="a.conds.${i}.v" value="${q.v}" aria-label="기준 값">`}<span>이면</span><input class="ein" type="number" step="any" id="e-a.conds.${i}.eff" data-e="a.conds.${i}.eff" value="${q.eff}" aria-label="몇 %"><span>%</span><button data-a="edel" data-w="conds" data-i="${i}">빼기</button></div>`).join('');
+  const needT = [...A.terms, ...A.conds].some(q => q.x === 'other');
+  const targets = set.map((y, k) => k !== j && phOf(y) <= 2 && y.t !== 'custom' ? k : -1).filter(k => k >= 0);
+  return `<div class="egrid"><label>규칙 이름<input id="e-a.tag" data-e="a.tag" maxlength="10" value="${esc(A.tag)}"></label>
+    <label>기본 등락 (매 라운드 %)<input type="number" id="e-a.base" data-e="a.base" value="${A.base}"></label></div>
+    <p class="small" style="margin:10px 0 4px"><b>값에 따라 더하기</b> (최대 2개)</p>${terms}${A.terms.length < 2 ? '<button data-a="eadd" data-w="terms">+ 더하기 추가</button>' : ''}
+    <p class="small" style="margin:10px 0 4px"><b>조건</b> (최대 3개, 맞으면 더해요)</p>${conds}${A.conds.length < 3 ? '<button data-a="eadd" data-w="conds">+ 조건 추가</button>' : ''}
+    ${needT ? `<label style="display:block;margin-top:10px">대상 종목<select id="e-tg" data-e="tg">${targets.map(k => opt(k, set[k].name, r.tg)).join('')}</select></label>` : ''}
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="e-a.calm" data-e="a.calm" ${A.calm ? 'checked' : ''}> 사고팔기와 흔들림의 영향 안 받기</label>`;
+}
+function vEdit() {
+  const E = G.edit, set = E.set;
+  const row = (r, j) => {
+    const open = E.j === j;
+    let body = '';
+    if (open) body = `<div class="egrid" style="margin-top:10px">
+      <label>이름<input id="e-name" data-e="name" maxlength="12" value="${esc(r.name)}"></label>
+      <label>업종<select id="e-sec" data-e="sec">${Object.keys(SECTORS).map(k => opt(k, SECTORS[k], r.sec)).join('')}</select></label>
+      <label>시작 가격<input type="number" inputmode="numeric" id="e-px" data-e="px" value="${r.px}"></label>
+      <label>규칙 종류<select id="e-t" data-e="t">${opt('custom', '직접 만들기', r.t)}${TYPE_OPTS.map(t => opt(t, TPL[t].tag, r.t)).join('')}</select></label></div>
+      ${r.t === 'custom' ? customForm(r, j, set) : tplForm(r, j, set)}
+      <p class="small mut" style="margin:10px 0 0">카드 문장: ${esc(plain(rawText(r, 4, set)))}</p>`;
+    return `<article class="card"><div class="row"><span class="chip ${r.sec}">${SECTORS[r.sec]}</span><b>${esc(r.name)}</b><span class="small mut">${r.px}냥 · ${esc(tagText(r))}</span><span class="sp"></span><button data-a="ej" data-i="${j}" aria-expanded="${open}">${open ? '접기' : '고치기'}</button></div>${body}</article>`;
+  };
+  return `<div class="sign"><div class="wrap"><h1 style="font-size:30px">규칙 만들기</h1><p style="margin:6px 0 0">종목을 눌러 이름, 업종, 시작 가격, 규칙을 바꿔요. 규칙 종류를 '직접 만들기'로 고르면 완전히 새로운 규칙을 짤 수 있어요.</p></div></div>
+  <div class="wrap"><section class="row" style="flex-wrap:wrap;gap:6px"><button data-a="eclassic">기본 규칙으로 채우기</button><button data-a="erandom">무작위로 채우기</button></section>
+  ${set.map(row).join('')}
+  <section class="card"><b>친구와 나누기</b><p class="small mut" style="margin:4px 0 8px">코드를 친구에게 보내면 같은 규칙으로 할 수 있어요. 온라인 방에서는 방장의 규칙이 그대로 쓰여요.</p>
+    <button data-a="ecopy">공유 코드 만들기</button>${E.code ? `<textarea id="ecodeout" readonly rows="3" style="width:100%;margin-top:8px">${esc(E.code)}</textarea>` : ''}
+    <div class="slot" style="margin-top:10px"><input id="ecode" placeholder="받은 코드 붙여넣기" value="${esc(E.paste)}" aria-label="공유 코드"><button data-a="eload">불러오기</button></div></section>
+  ${E.notes.length ? `<div class="card" role="status">${E.notes.map(esc).join('<br>')}</div>` : ''}
+  <p class="err" role="alert">${esc(G.err || '')}</p><div style="height:70px"></div></div>
+  <div class="foot"><div class="wrap row"><button data-a="ecancel">취소</button><span class="sp"></span><button class="btn" data-a="esave">저장하고 쓰기</button></div></div>`;
+}
+// 편집 칸 하나를 바꿈
+function editSet(path, el) {
+  const set = G.edit.set, j = G.edit.j, r = set[j]; if (!r) return;
+  const v = el.type === 'checkbox' ? el.checked : el.value;
+  if (path === 'name') { r.name = cleanName(v) || r.name; return; }
+  if (path === 'sec') { r.sec = SECTORS[v] ? v : r.sec; }
+  else if (path === 'px') { r.px = Math.max(5, Math.min(999, Math.round(+v) || r.px)); }
+  else if (path === 't') {
+    const old = r; if (!TPL[v]) return;
+    if (old.t === 'duel' && Number.isInteger(old.tg) && set[old.tg]?.t === 'duel' && set[old.tg].tg === j) { const p = set[old.tg]; p.t = 'steady'; p.a = clone(PRIOR.steady); p.tg = null; G.edit.notes = [`${p.name}의 라이벌이 없어져서 철벽으로 바꿨어요.`]; }
+    r.t = v; r.a = v === 'custom' ? TPL.custom.gen() : clone(PRIOR[v]); r.tg = null;
+    if (v === 'mirror' || v === 'antimirror') { const k = set.findIndex((y, k2) => k2 !== j && phOf(y) === 1); r.tg = k < 0 ? null : k; }
+  } else if (path === 'tg') {
+    const k = v === '' ? null : +v; if (k === null || !Number.isInteger(k) || k === j || !set[k]) return;
+    if (r.t === 'duel') {
+      const old = r.tg;
+      if (Number.isInteger(old) && old !== k && set[old]?.t === 'duel' && set[old].tg === j) { set[old].t = 'steady'; set[old].a = clone(PRIOR.steady); set[old].tg = null; }
+      const p = set[k];
+      if (p.t === 'duel' && Number.isInteger(p.tg) && p.tg !== j && set[p.tg]?.t === 'duel') { const q = set[p.tg]; q.t = 'steady'; q.a = clone(PRIOR.steady); q.tg = null; }
+      p.t = 'duel'; p.tg = j; p.a = clone(r.a); G.edit.notes = [`${p.name}도 ${r.name}의 라이벌로 바꿨어요.`];
+    }
+    r.tg = k;
+  } else if (path.startsWith('a.')) {
+    const key = path.slice(2);
+    if (r.t === 'custom') {
+      const parts = key.split('.'); let o = r.a; for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]];
+      const last = parts[parts.length - 1];
+      o[last] = ['x', 'op', 'tag'].includes(last) ? v : last === 'calm' ? !!v : Math.round(+v) || 0;
+      r.a = cleanA('custom', r.a);
+      if ([...r.a.terms, ...r.a.conds].some(q => q.x === 'other') && !Number.isInteger(r.tg)) { const k = set.findIndex((y, k2) => k2 !== j && phOf(y) <= 2 && y.t !== 'custom'); r.tg = k < 0 ? null : k; }
+    } else {
+      const m = key.match(/^(\w+)(?:([*/])(\d+))?$/); if (!m) return;
+      let x = +v; if (!Number.isFinite(x)) return;
+      if (m[2] === '*') x /= +m[3]; if (m[2] === '/') x *= +m[3];
+      r.a[m[1]] = x; r.a = cleanA(r.t, r.a);
+    }
+  }
+  autoTargets(set);
 }
 function vSetup() {
   const s = G.setup, R = setupRules(), ticks = R.map(t => `<span>${esc(t.name)} ${t.px}</span>`).join('');
@@ -300,8 +411,8 @@ function vSetup() {
   <section><div class="row seg">${seg('mode', 'local', G.mode !== 'online', '한 폰으로')}${seg('mode', 'online', G.mode === 'online', '온라인 방')}</div>
   ${G.mode === 'online' ? vOnlineSetup() : vLocalSetup(s)}
   <p class="err" role="alert">${esc(G.err || '')}</p></section>
-  <section><h2 style="font-size:28px">종목 20개</h2><p class="mut small" style="margin:6px 0 12px">${s.hide ? '규칙은 게임 중에 하나씩 공개돼요.' : '각 종목의 규칙은 게임 중 카드에 그대로 적혀 있어요.'}</p>
-  <div class="board">${R.map(t => `<div class="mini"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><b>${esc(t.name)}</b><span class="small mut">${s.hide ? '규칙 비공개' : esc(TPL[t.t].tag)} · ${t.px}냥</span></div>`).join('')}</div></section>
+  <section><h2 style="font-size:28px">종목 20개</h2><p class="mut small" style="margin:6px 0 12px">${s.hide ? '규칙 문장의 중요 단어가 가려진 채 시작하고, 라운드마다 몇 개씩 드러나요.' : '각 종목의 규칙은 게임 중 카드에 그대로 적혀 있어요.'}</p>
+  <div class="board">${R.map(t => `<div class="mini"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><b>${esc(t.name)}</b><span class="small mut">${s.hide ? '규칙 일부 가려짐' : esc(tagText(t))} · ${t.px}냥</span></div>`).join('')}</div></section>
   ${howto()}<p class="small mut" style="padding-bottom:30px">종목과 회사 이름은 모두 지어낸 것이에요.</p></div>`;
 }
 function vLocalSetup(s) {
@@ -326,18 +437,18 @@ function howto() {
   return `<details><summary>게임 방법</summary><ol>
   <li>매 라운드 각자 몰래 주문을 넣어요. 산 가격과 판 가격은 모두 지금 시세예요.</li>
   <li>모두 주문하면 한꺼번에 공개되고, 종목마다 자기 규칙대로 값이 바뀌어요.</li>
-  <li>규칙 가리기를 켜면 처음엔 규칙이 모두 '???'예요. 라운드마다 몇 개씩 공개되니, 그 전까지는 가격 흐름과 누가 샀는지를 보고 추리하세요.</li>
+  <li>단어 가리기를 켜면 규칙 문장 속 숫자·핵심 낱말·종목 이름이 빈칸으로 가려져요. 라운드마다 몇 개씩 드러나니, 그 전까지는 문장 모양과 가격 흐름, 누가 샀는지를 보고 추리하세요.</li>
   <li>공통 규칙: 그 종목을 산 사람 1명당 +3%, 판 사람 1명당 −3%예요 (5명 이상이면 조금씩 줄어요). 여기에 ±3% 정도의 작은 흔들림이 더해져요. '철벽' 규칙은 예외예요.</li>
   <li>여러 종목이 다른 종목 결과를 따라가요. 계산 순서는 일반 종목 → 거울 → 평균·청개구리 → 그림자·나쁜 뉴스 → 지수예요.</li>
-  <li>'새 규칙'을 누르면 종목 이름과 규칙 20개가 모두 새로 만들어져요.</li>
+  <li>'규칙 만들기'에서 종목 이름, 시작 가격, 규칙을 직접 정할 수 있어요. '직접 만들기'를 고르면 기본 등락, 값에 따라 더하기, 조건을 엮어 완전히 새 규칙을 짤 수 있어요. '무작위 새 규칙'은 20개를 한 번에 새로 만들어요.</li>
     <li>컴퓨터는 저마다 성향이 있어요. ${STYLE_KEYS.map(k => `${STYLES[k].name}: ${STYLES[k].desc}`).join(' ')} 컴퓨터도 가려진 규칙은 모른 채 추리하고, 상대가 무엇을 살지도 예측해요.</li>
   <li>마지막 라운드가 끝났을 때 현금과 주식 가치를 더한 총자산이 가장 많은 사람이 이겨요.</li></ol></details>`;
 }
 function standings(st) { return st.players.map((p, i) => `<span class="tag">${esc(p.name)}${p.ai && STYLES[p.style] ? ` · ${STYLES[p.style].name}` : ''} ${won(worth(st, i))}</span>`).join(' '); }
 function revealLine() {
   const st = G.st; if (!st.hide) return '';
-  const c = revealCount(st, st.round), nx = revealCount(st, st.round + 1) - c;
-  return `<p class="small" style="margin:8px 0 0"><b>공개된 규칙 ${c} / 20</b>${c < 20 ? ` · 다음 라운드에 ${nx}개 더, ${allRevealRound(st)}라운드에 모두 공개` : ' · 모든 규칙 공개됨'}</p>`;
+  const T = tokTotal(st), c = revealCount(st, st.round), nx = revealCount(st, st.round + 1) - c;
+  return `<p class="small" style="margin:8px 0 0"><b>드러난 단어 ${c} / ${T}</b>${c < T ? ` · 다음 라운드에 ${nx}개 더, ${allRevealRound(st)}라운드에 모두 공개` : ' · 모든 규칙 공개됨'}</p>`;
 }
 function vLobby() {
   const S = seats(), host = isHost(), code = host ? G.room.code : G.view.code;
@@ -386,7 +497,7 @@ function card(t, j, p, isKnown) {
   return `<article class="card">
     <div class="row"><span class="chip ${t.sec}">${SECTORS[t.sec]}</span><h3>${esc(t.name)}</h3><span class="sp"></span><span class="px">${P}</span>${lp === null ? '' : `<b class="${cls(lp)} small">${pf(lp)}</b>`}</div>
     ${st.log.length ? spark(histOf(j), 30) : ''}
-    <p class="rule">${isKnown ? `<b>${esc(tagOf(st, j))}</b>${esc(ruleText(st, j))}` : '<b>???</b><span class="mut">아직 공개되지 않은 규칙이에요. 가격 흐름을 보고 추리해 보세요.</span>'}</p>
+    <p class="rule">${(r => `<b>${r.tag}</b>${r.body}`)(ruleParts(st, j))}</p>
     <p class="meta" style="margin:0 0 8px">지금 가진 사람 ${holdersOf(j)}명${ex ? ' · ' + esc(ex) : ''}</p>
     <div class="row"><span class="small">보유 <b>${p.hold[j]}</b>주${p.hold[j] ? ` (${won(p.hold[j] * P)})` : ''}</span><span class="sp"></span>
       <div class="step"><button data-a="b" data-j="${j}" data-d="-5" ${q <= -p.hold[j] ? 'disabled' : ''} aria-label="5주 덜">−5</button><button data-a="b" data-j="${j}" data-d="-1" ${q <= -p.hold[j] ? 'disabled' : ''} aria-label="1주 덜">−</button><output class="${q > 0 ? 'q-buy' : q < 0 ? 'q-sell' : ''}">${q > 0 ? '+' + q : q}</output><button data-a="b" data-j="${j}" data-d="1" ${canBuy || q < 0 ? '' : 'disabled'} aria-label="1주 더">+</button><button data-a="max" data-j="${j}" ${canBuy ? '' : 'disabled'} aria-label="살 수 있는 만큼">최대</button></div>
@@ -408,8 +519,7 @@ function vReveal() {
   const prev = st.hist[st.hist.length - 2], now = st.hist[st.hist.length - 1];
   const last = st.round > st.rounds;
   const rk = st.players.map((p, i) => i).sort((a, b) => now[b] - now[a]), top = Math.max(...now);
-  const before = revealCount(st, L.round), after = revealCount(st, st.round);
-  const fresh = st.revOrder.slice(before, after).filter(j => kn[j]);
+  const fr = freshTok(st, L), fresh = st.rules.map((_, j) => j).filter(j => [...fr].some(id => Math.floor(id / 100) === j));
   const notes = st.players.map((p, i) => p.ai && L.notes?.[i] ? `<p class="small" style="margin:6px 0 0"><b>${esc(p.name)}</b>${STYLES[p.style] ? ` <span class="tag">${STYLES[p.style].name}</span>` : ''} ${esc(L.notes[i])}</p>` : '').join('');
   const nextBtn = !online() || isHost() ? `<button class="btn" data-a="next" style="width:100%">${last ? '최종 결과 보기' : `${st.round}라운드로`}</button>` : `<p class="mut">방장이 ${last ? '최종 결과를 열면' : '다음 라운드를 열면'} 넘어가요.</p>`;
   return `<div class="sign"><div class="wrap"><h1 style="font-size:34px">${L.round}라운드 결과</h1><p style="margin:6px 0 0">오른 종목 ${L.pct.filter(x => x > 0.05).length}개 · 내린 종목 ${L.pct.filter(x => x < -0.05).length}개</p></div></div>
@@ -417,14 +527,14 @@ function vReveal() {
   <section><h2 style="font-size:24px">순위</h2>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(names[i])}${online() && i === G.cur ? ' (나)' : ''} <span class="small ${cls(now[i] - prev[i])}">${now[i] >= prev[i] ? '+' : ''}${Math.round(now[i] - prev[i]).toLocaleString('ko-KR')}</span></span><b>${won(now[i])}</b><span class="b"><i style="width:${now[i] / top * 100}%"></i></span></div>`).join('')}
   ${L.divs.length ? `<p class="small">배당: ${L.divs.map(d => `${esc(names[d.i])} ${won(d.a)} (${nameOf(d.j)})`).join(', ')}</p>` : ''}${notes ? `<div style="margin-top:10px"><p class="small mut" style="margin:0">컴퓨터 한마디</p>${notes}</div>` : ''}
   </section>
-  ${fresh.length ? `<section class="card"><h2 style="font-size:22px">새로 공개된 규칙 ${fresh.length}개</h2>${fresh.map(j => `<p style="margin:8px 0 0"><b>${nameOf(j)}</b> <span class="tag">${esc(tagOf(st, j))}</span><br><span class="small">${esc(ruleText(st, j))}</span></p>`).join('')}</section>` : ''}
+  ${fresh.length ? `<section class="card"><h2 style="font-size:22px">새로 드러난 단어 ${fr.size}개</h2>${fresh.map(j => { const r = ruleParts(st, j, fr); return `<p style="margin:8px 0 0"><b>${nameOf(j)}</b> <span class="tag">${r.tag}</span><br><span class="small">${r.body}</span></p>`; }).join('')}</section>` : ''}
   <section>${nextBtn}</section>
   <section><h2 style="font-size:24px">종목 차트</h2>${chartGrid()}</section>
   <section><h2 style="font-size:24px">종목별 등락과 이유</h2>
   ${order.map(j => { const x = L.pct[j], who = L.done.map((o, i) => o[j] ? `<span class="tag ${o[j] > 0 ? 'up' : 'dn'}">${esc(names[i])} ${o[j] > 0 ? '+' : ''}${o[j]}주</span>` : '').join('');
-    return `<div class="res"><span><b>${nameOf(j)}</b> <span class="small mut">${kn[j] ? esc(tagOf(st, j)) : '???'}</span></span><b class="${cls(x)}">${pf(x)}</b>
+    return `<div class="res"><span><b>${nameOf(j)}</b> <span class="small mut">${ruleParts(st, j).tag}</span></span><b class="${cls(x)}">${pf(x)}</b>
     <span class="bar"><i style="width:${Math.min(100, Math.abs(x) / 60 * 100)}%;background:var(${x >= 0 ? '--up' : '--dn'})"></i></span>
-    <span class="why">${L.before[j]} → ${L.after[j]}냥 · ${kn[j] ? esc(L.why[j]) + (isCalm(st, j) ? '' : ' · 공통·흔들림 포함') : '이유는 규칙이 공개되면 보여요'}</span>${who ? `<span class="who">${who}</span>` : ''}</div>`; }).join('')}
+    <span class="why">${L.before[j]} → ${L.after[j]}냥 · ${kn[j] ? esc(L.why[j]) + (isCalm(st, j) ? '' : ' · 공통·흔들림 포함') : '이유는 규칙이 다 드러나면 보여요'}</span>${who ? `<span class="who">${who}</span>` : ''}</div>`; }).join('')}
   </section>
   <section>${nextBtn}</section></div>`;
 }
@@ -440,11 +550,11 @@ function vEnd() {
   <div class="wrap"><section>${rk.map((i, r) => `<div class="rank"><b class="big">${r + 1}</b><span>${esc(st.players[i].name)}<br><span class="small mut">${best(i)}</span></span><span style="text-align:end"><b>${won(now[i])}</b><br><span class="small ${cls(now[i] - st.cash0)}">${pf((now[i] / st.cash0 - 1) * 100)}</span></span><span style="grid-column:2/-1">${sp(i)}</span></div>`).join('')}</section>
   <section class="row">${btns}</section>
   <section><h2 style="font-size:24px">종목 차트</h2>${chartGrid()}</section>
-  <section><h2 style="font-size:24px">이번 게임의 규칙</h2>${st.rules.map((s, j) => `<p style="margin:10px 0 0"><b>${nameOf(j)}</b> <span class="tag">${known()[j] ? esc(tagOf(st, j)) : '???'}</span><br><span class="small">${known()[j] ? esc(ruleText(st, j)) : ''}</span></p>`).join('')}</section></div>`;
+  <section><h2 style="font-size:24px">이번 게임의 규칙</h2>${st.rules.map((s, j) => { const r = ruleParts(st, j); return `<p style="margin:10px 0 0"><b>${nameOf(j)}</b> <span class="tag">${r.tag}</span><br><span class="small">${r.body}</span></p>`; }).join('')}</section></div>`;
 }
 
 function render(keep) {
-  const v = { setup: vSetup, cover: vCover, trade: vTrade, wait: vWait, reveal: vReveal, end: vEnd, lobby: vLobby, conn: vConn }[G.scr] || vSetup;
+  const v = { edit: vEdit, setup: vSetup, cover: vCover, trade: vTrade, wait: vWait, reveal: vReveal, end: vEnd, lobby: vLobby, conn: vConn }[G.scr] || vSetup;
   const y = window.scrollY, f = document.activeElement?.id;
   app.innerHTML = v(); save();
   if (keep) { window.scrollTo(0, y); if (f) document.getElementById(f)?.focus({ preventScroll: true }); }
@@ -456,8 +566,11 @@ document.addEventListener('input', e => {
   if (i !== undefined) G.setup.slots[+i].name = t.value;
   if (t.id === 'myname') G.myname = t.value;
   if (t.id === 'joincode') G.joincode = t.value.replace(/\D/g, '').slice(0, 5);
+  if (t.id === 'ecode' && G.edit) G.edit.paste = t.value.slice(0, 20000);
+  if (t.dataset?.e === 'name' && G.edit) { editSet('name', t); return; }
   save();
 });
+document.addEventListener('change', e => { const t = e.target, path = t.dataset?.e; if (!path || !G.edit || G.scr !== 'edit') return; editSet(path, t); render(true); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'joincode') document.querySelector('[data-a="join"]')?.click();
 });
@@ -473,8 +586,19 @@ document.addEventListener('click', e => {
     case 'ai': { const sl = G.setup.slots[+b.dataset.i]; sl.ai = v === '1' ? 'bot' : false; sl.style = sl.style || 'random'; break; }
     case 'sty': { const sl = G.setup.slots[+b.dataset.i]; sl.style = nextStyle(sl.style || 'random'); break; }
     case 'hide': G.setup.hide = v === '1'; if (isHost()) broadcast(); break;
-    case 'newrules': G.setup.rules = { kind: 'random', seed: Math.floor(Math.random() * 4e9) }; if (isHost()) broadcast(); break;
-    case 'classic': G.setup.rules = { kind: 'classic' }; if (isHost()) broadcast(); break;
+    case 'newrules': G.setup.rules = { kind: 'random', seed: Math.floor(Math.random() * 4e9) }; G.ruleNotes = []; if (isHost()) broadcast(); break;
+    case 'mine': { let raw = null; try { raw = JSON.parse(store.get(MYKEY)); } catch (e) {} const f = fixRules(raw); if (f.rules) { G.setup.rules = { kind: 'custom', set: f.rules }; G.ruleNotes = f.notes; if (isHost()) broadcast(); } else G.err = '저장된 내 규칙을 읽지 못했어요.'; break; }
+    case 'emake': openEditor(); top = true; break;
+    case 'ej': G.edit.j = G.edit.j === +b.dataset.i ? null : +b.dataset.i; G.edit.notes = []; break;
+    case 'eclassic': G.edit.set = clone(CLASSIC); G.edit.j = null; G.edit.notes = ['기본 규칙으로 채웠어요.']; break;
+    case 'erandom': G.edit.set = clone(genRules(Math.floor(Math.random() * 4e9))); G.edit.j = null; G.edit.notes = ['무작위 규칙으로 채웠어요.']; break;
+    case 'eadd': { const r = G.edit.set[G.edit.j]; if (r?.t !== 'custom') break; if (b.dataset.w === 'terms' && r.a.terms.length < 2) r.a.terms.push({ x: 'buy', k: 5 }); if (b.dataset.w === 'conds' && r.a.conds.length < 3) r.a.conds.push({ x: 'buy', op: 'ge', v: 3, eff: -10 }); break; }
+    case 'edel': { const r = G.edit.set[G.edit.j]; if (r?.t !== 'custom') break; const arr = b.dataset.w === 'terms' ? r.a.terms : r.a.conds; arr.splice(+b.dataset.i, 1); r.a = cleanA('custom', r.a); break; }
+    case 'ecopy': { const f = fixRules(G.edit.set); if (!f.rules) { G.err = f.notes.join(' '); break; } G.edit.set = f.rules; G.edit.code = rulesToCode(f.rules); G.edit.notes = f.notes.concat(['공유 코드를 만들었어요. 아래 칸의 글자를 모두 복사해서 보내 주세요.']); try { navigator.clipboard?.writeText(G.edit.code).then(() => { G.edit && (G.edit.notes = f.notes.concat(['공유 코드를 복사했어요. 친구에게 붙여 넣어 보내 주세요.'])); render(true); }, () => {}); } catch (e) {} break; }
+    case 'eload': { const f = codeToRules(G.edit.paste); if (!f.rules) { G.err = f.notes.join(' '); break; } G.err = ''; G.edit.set = f.rules; G.edit.j = null; G.edit.paste = ''; G.edit.notes = ['코드의 규칙을 불러왔어요.'].concat(f.notes); break; }
+    case 'esave': { const f = fixRules(G.edit.set); if (!f.rules) { G.err = f.notes.join(' '); break; } G.setup.rules = { kind: 'custom', set: f.rules }; G.ruleNotes = f.notes; store.set(MYKEY, JSON.stringify(f.rules)); G.edit = null; G.err = ''; G.scr = G.room ? scrFor() : 'setup'; if (isHost()) broadcast(); top = true; break; }
+    case 'ecancel': G.edit = null; G.err = ''; G.scr = G.room ? scrFor() : 'setup'; top = true; break;
+    case 'classic': G.setup.rules = { kind: 'classic' }; G.ruleNotes = []; if (isHost()) broadcast(); break;
     case 'start': startLocal(); top = true; break;
     case 'go': G.scr = 'trade'; top = true; break;
     case 'f': G.filter = v; break;
@@ -512,6 +636,10 @@ function boot(d) {
   // 연결은 새로 맺어야 하므로 온라인 게임은 시작 화면에서 다시 열기
   if (G.mode === 'online') G.scr = 'setup';
   G.lost = false; G.live = false;
+  // 단어 가리기 이전 버전에서 하던 게임은 이어 할 수 없어 처음 화면으로
+  if (G.st && !Array.isArray(G.st.tokOrder)) { G.st = null; G.orders = null; if (G.room) { G.room.phase = 'lobby'; } G.scr = 'setup'; }
+  if (G.scr === 'edit' && !G.edit) G.scr = 'setup';
+  if (G.setup.rules?.kind === 'custom') { const f = fixRules(G.setup.rules.set); G.setup.rules = f.rules ? { kind: 'custom', set: f.rules } : { kind: 'classic' }; }
   // 예전 버전의 Claude 컴퓨터는 일반 컴퓨터로 바꿈
   const fix = p => { if (p && p.ai === 'claude') { p.ai = 'bot'; p.style = p.style || 'balance'; } };
   G.setup.slots.forEach((p, i) => { fix(p); if (p.ai && /^Claude/.test(p.name)) p.name = BOT[i % BOT.length]; }); G.st?.players?.forEach(fix);
